@@ -1,16 +1,22 @@
+import logging
+import re
 from io import BytesIO
 from pathlib import Path
 
 from docx import Document
+from docx.enum.section import WD_SECTION
 from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT, WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
+from PIL import Image, ImageOps
 
 from documentacion.services.r2_storage import download_document_to_fileobj
 from reportes.models import ReporteInforme
 
+
+logger = logging.getLogger(__name__)
 
 BRAND = "193040"
 LIGHT_BORDER = "DEE4E8"
@@ -102,9 +108,15 @@ def _heading(document, text, level=1):
     return paragraph
 
 
+def _clean_text(text):
+    text = re.sub(r"\r\n?", "\n", str(text or ""))
+    text = re.sub(r"[ \t]+\n", "\n", text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
 def _body(document, text):
-    paragraph = document.add_paragraph(str(text or "Sin información."))
-    paragraph.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+    paragraph = document.add_paragraph(_clean_text(text) or "Sin información.")
+    paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
     paragraph.paragraph_format.space_after = Pt(7)
     return paragraph
 
@@ -229,7 +241,10 @@ def _add_watermark(section, logo_path):
 
 
 def _add_document_closing(document, logo_path):
-    document.add_page_break()
+    # La hoja de cierre va en su propia sección para quitarle la marca de agua
+    # del encabezado; el pie (numeración) sigue enlazado al resto.
+    closing_section = document.add_section(WD_SECTION.NEW_PAGE)
+    closing_section.header.is_linked_to_previous = False
 
     informed = document.add_paragraph("Es cuanto se informa.")
     informed.alignment = WD_ALIGN_PARAGRAPH.RIGHT
@@ -256,6 +271,37 @@ def _add_document_closing(document, logo_path):
     title.bold = True
     title.underline = True
     distribution.add_run("1.  InOut Seguridad, Archivo\n2.  Cliente")
+
+
+def _picture_for_docx(storage_key, max_width_cm=7.5, max_height_cm=5.5):
+    """Descarga la foto y la entrega como JPEG derecho y proporcionado.
+
+    python-docx no acepta WEBP/HEIC ni respeta la orientación EXIF, así que se
+    normaliza con Pillow antes de insertarla.
+    """
+    original = BytesIO()
+    download_document_to_fileobj(storage_key, original)
+    original.seek(0)
+
+    try:
+        from pillow_heif import register_heif_opener
+
+        register_heif_opener()
+    except ImportError:
+        pass
+
+    with Image.open(original) as source:
+        picture = ImageOps.exif_transpose(source)
+        if picture.mode not in ("RGB", "L"):
+            picture = picture.convert("RGB")
+        picture.thumbnail((1600, 1600))
+        width_px, height_px = picture.size
+        output = BytesIO()
+        picture.save(output, format="JPEG", quality=85)
+
+    output.seek(0)
+    scale = min(max_width_cm / width_px, max_height_cm / height_px)
+    return output, width_px * scale, height_px * scale
 
 
 def _add_image_block(document, image, index, include_recommendation):
@@ -285,20 +331,19 @@ def _add_image_block(document, image, index, include_recommendation):
     row_pr.append(OxmlElement("w:cantSplit"))
 
     try:
-        buffer = BytesIO()
-        download_document_to_fileobj(image.storage_key, buffer)
-        buffer.seek(0)
-        image_cell.paragraphs[0].add_run().add_picture(buffer, width=Cm(7.5), height=Cm(5.5))
+        picture, width_cm, height_cm = _picture_for_docx(image.storage_key)
+        image_cell.paragraphs[0].add_run().add_picture(picture, width=Cm(width_cm), height=Cm(height_cm))
     except Exception:
+        logger.exception("No se pudo incrustar la imagen %s en el Word", image.storage_key)
         _set_cell_text(image_cell, "Imagen no disponible")
 
-    _set_cell_text(text_cell, image.descripcion or "Sin descripción.")
+    _set_cell_text(text_cell, _clean_text(image.descripcion) or "Sin descripción.")
     if include_recommendation:
         paragraph = text_cell.add_paragraph()
         title = paragraph.add_run("Recomendación\n")
         title.bold = True
         title.font.color.rgb = RGBColor.from_string(BRAND)
-        paragraph.add_run(image.recomendacion_usuario or "Sin recomendación.")
+        paragraph.add_run(_clean_text(image.recomendacion_usuario) or "Sin recomendación.")
 
     spacer = document.add_paragraph()
     spacer.paragraph_format.space_after = Pt(2)
