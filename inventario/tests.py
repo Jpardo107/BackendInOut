@@ -1,4 +1,5 @@
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core import mail
@@ -841,6 +842,63 @@ class MovimientoInventarioTests(TestCase):
         self.assertTrue(response.data["es_registro_historico"])
         prenda.refresh_from_db()
         self.assertEqual(prenda.stock_actual, 5)
+
+    def _admin_inventario(self):
+        cargo_admin, _ = Cargo.objects.get_or_create(nombre="Administrador")
+        admin = Usuario.objects.create_user(
+            username="admin.historico",
+            password="test-pass",
+            nombres="Admin",
+            apellidos="Historico",
+            rut="16161616-1",
+            email="admin.historico@example.com",
+            cargo=cargo_admin,
+            is_staff=True,
+        )
+        client = APIClient()
+        client.force_authenticate(user=admin)
+        return client
+
+    def test_registro_manual_queda_en_el_dia_indicado_en_chile(self):
+        prenda = PrendaInventario.objects.create(nombre_prenda="PARKAS", talla_prenda="L", stock_actual=3)
+        response = self._admin_inventario().post(
+            "/api/inventario/movimientos/registro-manual/",
+            {
+                "prenda": prenda.id,
+                "destinatario_personal": self.destinatario.id,
+                "cantidad": 1,
+                "fecha_entrega": "2025-11-01",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        movimiento = MovimientoInventario.objects.get(pk=response.data["id"])
+        self.assertEqual(
+            movimiento.creado_en.astimezone(ZoneInfo("America/Santiago")).date().isoformat(),
+            "2025-11-01",
+        )
+
+    def test_registro_manual_repetido_pide_confirmacion(self):
+        prenda = PrendaInventario.objects.create(nombre_prenda="ZAPATOS", talla_prenda="42", stock_actual=3)
+        client = self._admin_inventario()
+        payload = {
+            "prenda": prenda.id,
+            "destinatario_personal": self.destinatario.id,
+            "cantidad": 1,
+            "fecha_entrega": "2025-06-10",
+        }
+        url = "/api/inventario/movimientos/registro-manual/"
+
+        self.assertEqual(client.post(url, payload, format="json").status_code, 201)
+        repetido = client.post(url, payload, format="json")
+        self.assertEqual(repetido.status_code, 409)
+        self.assertTrue(repetido.data["duplicado"])
+        self.assertEqual(MovimientoInventario.objects.filter(prenda=prenda).count(), 1)
+
+        confirmado = client.post(url, {**payload, "permitir_duplicado": True}, format="json")
+        self.assertEqual(confirmado.status_code, 201)
+        self.assertEqual(MovimientoInventario.objects.filter(prenda=prenda).count(), 2)
 
     def test_alerta_entrega_reciente_informa_fecha_cantidad_y_quien_entrego(self):
         prenda = PrendaInventario.objects.create(

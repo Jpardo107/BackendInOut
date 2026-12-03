@@ -1,5 +1,6 @@
 import json
 from datetime import datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.core.mail import EmailMultiAlternatives
@@ -28,6 +29,9 @@ from .models import (
     comprobante_entrega_upload_key,
 )
 from .permissions import IsInventarioRole
+
+CHILE = ZoneInfo("America/Santiago")
+PREFIJO_REGISTRO_HISTORICO = "Registro historico informativo sin impacto en stock"
 from .services.codigos import normalizar_texto
 from .serializers import (
     ConfiguracionAlertaStockSerializer,
@@ -413,17 +417,24 @@ class MovimientoInventarioViewSet(viewsets.ModelViewSet):
         if cantidad <= 0:
             raise ValidationError({"cantidad": "La cantidad debe ser mayor a cero."})
 
+        permitir_duplicado = str(request.data.get("permitir_duplicado") or "").lower() in ("1", "true", "si")
+
         fecha_entrega = parse_datetime(fecha_raw)
         if fecha_entrega is None:
             fecha_date = parse_date(fecha_raw)
             if fecha_date:
-                fecha_entrega = datetime.combine(fecha_date, time.min)
+                # Mediodía en Chile: con medianoche UTC la entrega quedaba
+                # registrada el día (o mes) anterior en el admin.
+                fecha_entrega = min(
+                    datetime.combine(fecha_date, time(12), tzinfo=CHILE),
+                    timezone.now(),
+                )
 
         if fecha_entrega is None:
             raise ValidationError({"fecha_entrega": "Indica una fecha de entrega valida."})
 
         if timezone.is_naive(fecha_entrega):
-            fecha_entrega = timezone.make_aware(fecha_entrega, timezone.get_current_timezone())
+            fecha_entrega = timezone.make_aware(fecha_entrega, CHILE)
 
         if fecha_entrega > timezone.now():
             raise ValidationError({"fecha_entrega": "La fecha de entrega no puede ser futura."})
@@ -439,10 +450,42 @@ class MovimientoInventarioViewSet(viewsets.ModelViewSet):
             except PrendaInventario.DoesNotExist:
                 raise ValidationError({"prenda": "Selecciona una prenda activa."})
 
+            # La prenda queda bloqueada, así que dos envíos simultáneos del
+            # mismo registro también se detectan aquí.
+            dia = fecha_entrega.astimezone(CHILE).date()
+            inicio_dia = datetime.combine(dia, time.min, tzinfo=CHILE)
+            duplicado = (
+                MovimientoInventario.objects.filter(
+                    prenda=prenda,
+                    tipo=MovimientoInventario.TIPO_ENTREGA,
+                    destinatario_personal=destinatario,
+                    cantidad=cantidad,
+                    observacion__startswith=PREFIJO_REGISTRO_HISTORICO,
+                )
+                .filter(
+                    models.Q(creado_en__gte=inicio_dia, creado_en__lt=inicio_dia + timedelta(days=1))
+                    # Registros antiguos guardados a medianoche UTC.
+                    | models.Q(creado_en=datetime.combine(dia, time.min, tzinfo=ZoneInfo("UTC")))
+                )
+                .exists()
+            )
+            if duplicado and not permitir_duplicado:
+                return Response(
+                    {
+                        "detail": (
+                            f"Ya existe una entrega registrada de {cantidad} {prenda.nombre_prenda} "
+                            f"{prenda.talla_prenda} para {destinatario.nombre_completo} "
+                            f"el {dia.strftime('%d-%m-%Y')}."
+                        ),
+                        "duplicado": True,
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+
             stock_antes = prenda.stock_actual
             stock_despues = stock_antes
 
-            detalle_observacion = "Registro historico informativo sin impacto en stock"
+            detalle_observacion = PREFIJO_REGISTRO_HISTORICO
             if observacion:
                 detalle_observacion = f"{detalle_observacion}: {observacion}"
 

@@ -56,6 +56,25 @@ class PersonalEmpresaSerializer(serializers.ModelSerializer):
         rut = normalizar_rut(value)
         if not rut:
             raise serializers.ValidationError("RUT invalido.")
+
+        # El validador automático de unicidad compara el RUT tal como llega
+        # (con puntos y guion) y no detecta duplicados; se revisa normalizado.
+        existente = PersonalEmpresa.objects.select_related("instalacion").filter(rut=rut)
+        if self.instance is not None:
+            existente = existente.exclude(pk=self.instance.pk)
+        existente = existente.first()
+        if existente:
+            instalacion = existente.instalacion
+            if instalacion is None:
+                donde = "sin instalación asignada"
+            elif not instalacion.activa:
+                donde = f"en {instalacion.nombre} (instalación inactiva)"
+            else:
+                donde = f"en {instalacion.nombre}"
+            estado = "" if existente.activo else ", desactivado"
+            raise serializers.ValidationError(
+                f"Ya existe una persona con este RUT: {existente.nombre_completo} {donde}{estado}."
+            )
         return rut
 
     def validate_nombre_completo(self, value):
