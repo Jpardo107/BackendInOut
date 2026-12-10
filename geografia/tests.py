@@ -218,3 +218,21 @@ class InformeSinCoordenadasTests(TestCase):
     def test_exige_coordenadas(self):
         with self.assertRaises(ValueError):
             generar("pdf", {"latitud": None}, [])
+
+
+class LargosTests(TestCase):
+    def test_textos_largos_se_recortan_al_importar(self):
+        from .importadores.base import ajustar_largos
+
+        datos = ajustar_largos(ServicioEmergencia, {"subcategoria": "x" * 200, "latitud": -33.4})
+        self.assertEqual(len(datos["subcategoria"]), 60)
+        self.assertEqual(datos["latitud"], -33.4)
+
+    def test_definiciones_de_fuentes_caben_en_sus_campos(self):
+        from .constantes import FUENTES
+
+        for clave, definicion in FUENTES.items():
+            for campo in FuenteGeografica._meta.fields:
+                valor = definicion.get(campo.name)
+                if isinstance(valor, str) and getattr(campo, "max_length", None):
+                    self.assertLessEqual(len(valor), campo.max_length, f"{clave}.{campo.name}")

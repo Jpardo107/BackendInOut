@@ -80,9 +80,9 @@ def obtener_fuente(clave, **extra):
     definicion = {**FUENTES.get(clave, {}), **extra}
     if not definicion:
         raise ErrorImportacion(f"Fuente desconocida: {clave}")
+    campos = {f.name for f in FuenteGeografica._meta.fields}
     fuente, _ = FuenteGeografica.objects.get_or_create(
-        clave=clave,
-        defaults={k: v for k, v in definicion.items() if k in {f.name for f in FuenteGeografica._meta.fields}},
+        clave=clave, defaults=ajustar_largos(FuenteGeografica, {k: v for k, v in definicion.items() if k in campos}),
     )
     return fuente
 
@@ -90,6 +90,12 @@ def obtener_fuente(clave, **extra):
 def _valor_registro(objeto, campo):
     valor = getattr(objeto, campo)
     return valor if not hasattr(valor, "isoformat") else valor.isoformat()
+
+
+def ajustar_largos(modelo, datos):
+    """Recorta textos al largo del campo: PostgreSQL rechaza lo que SQLite acepta y las fuentes cambian."""
+    largos = {f.name: f.max_length for f in modelo._meta.fields if getattr(f, "max_length", None) and f.get_internal_type() in {"CharField", "SlugField", "URLField"}}
+    return {k: (v[:largos[k]] if isinstance(v, str) and k in largos and len(v) > largos[k] else v) for k, v in datos.items()}
 
 
 def _tiene_campo(modelo, nombre):
@@ -107,6 +113,7 @@ def aplicar_registros(modelo, fuente, registros, desactivar_faltantes=True, esta
     vistos = set()
     resumen = {"creados": 0, "actualizados": 0, "sin_cambios": 0, "conflictos": 0, "desactualizados": 0}
     for registro in registros:
+        registro = ajustar_largos(modelo, registro)
         clave = str(registro["clave_externa"])
         if clave in vistos:
             continue

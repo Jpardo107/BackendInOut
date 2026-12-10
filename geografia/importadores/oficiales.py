@@ -7,7 +7,7 @@ import shapefile
 from ..constantes import NUMERO_EMERGENCIA_POR_CATEGORIA, REGIONES
 from ..geo import coordenadas_validas, normalizar, preparar_poligono, titulo
 from ..models import AreaAdministrativa, CuadrantePolicial, ServicioEmergencia
-from .base import ErrorImportacion, Importador, aplicar_registros, descargar, descargar_json, leer_zip
+from .base import ErrorImportacion, Importador, ajustar_largos, aplicar_registros, descargar, descargar_json, leer_zip
 
 LOTE_POLIGONOS = 10
 LOTE_PUNTOS = 500
@@ -231,6 +231,7 @@ class _AreasDPA(Importador):
     def escribir(self, fuente, registros):
         resumen = {"creados": 0, "actualizados": 0}
         for registro in registros:
+            registro = ajustar_largos(AreaAdministrativa, registro)
             _, creado = AreaAdministrativa.objects.update_or_create(
                 tipo=registro.pop("tipo"), codigo=registro.pop("codigo"), defaults={**registro, "fuente": fuente},
             )
