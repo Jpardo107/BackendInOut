@@ -74,6 +74,8 @@ REST_FRAMEWORK = {
 }
 
 MIDDLEWARE = [
+    # Comprime JSON grandes (cuadrantes, listados) antes de enviarlos: suele reducirlos 5-10 veces.
+    'django.middleware.gzip.GZipMiddleware',
     'corsheaders.middleware.CorsMiddleware',
     "whitenoise.middleware.WhiteNoiseMiddleware",
     'django.middleware.security.SecurityMiddleware',

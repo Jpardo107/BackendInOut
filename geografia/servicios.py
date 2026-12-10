@@ -77,6 +77,7 @@ def serializar_servicio(s, lat=None, lon=None):
         "subcategoria": s.subcategoria, "region": s.region, "comuna": s.comuna, "direccion": s.direccion,
         "latitud": s.latitud, "longitud": s.longitud,
         "telefono": s.telefono or PENDIENTE_VERIFICACION, "telefono_verificado": bool(s.telefono),
+        "telefono_fuente": (s.atributos_originales or {}).get("telefono_fuente") or (s.fuente.nombre if s.telefono else ""),
         "telefono_emergencia": s.telefono_emergencia, "horario": s.horario,
         "atencion_urgencia": s.atencion_urgencia, "sitio_web": s.sitio_web,
         "estado_verificacion": s.estado_verificacion, "estado_operativo": s.estado_operativo,

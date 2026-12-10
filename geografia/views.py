@@ -110,6 +110,13 @@ def _archivo(nombre, contenido, formato):
 
 # ---------------------------------------------------------------- configuración y áreas
 
+def _subcategorias():
+    resultado = {}
+    for categoria, subcategoria in ServicioEmergencia.objects.order_by().values_list("categoria", "subcategoria").distinct():
+        resultado.setdefault(categoria, []).append(subcategoria)
+    return {k: sorted(v) for k, v in resultado.items()}
+
+
 class ConfigView(APIView):
     def get(self, request):
         return Response({
@@ -117,10 +124,8 @@ class ConfigView(APIView):
             "numeros_nacionales": NUMEROS_NACIONALES, "grupos": GRUPOS_SERVICIOS,
             "categorias": dict(ServicioEmergencia.Categoria.choices),
             "estados_verificacion": dict(EstadoVerificacion.choices),
-            "subcategorias": {
-                c["categoria"]: sorted(set(ServicioEmergencia.objects.filter(categoria=c["categoria"]).values_list("subcategoria", flat=True)))
-                for c in ServicioEmergencia.objects.values("categoria").distinct()
-            },
+            # order_by() vacío: sin él, el orden por nombre del modelo rompe el DISTINCT (antes: 4.000 consultas).
+            "subcategorias": _subcategorias(),
             "es_admin": es_admin_geo(request.user),
         })
 

@@ -191,6 +191,22 @@ class EstadoDocumentacionCreateAPIView(generics.CreateAPIView):
         return Response(serializer.data)
 
 
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def categorias_por_instalacion(request):
+    """Categorías de documentos cargados por instalación, en una sola consulta.
+
+    Reemplaza las N llamadas (una por instalación) que hacía el panel general del admin.
+    """
+    permitidas = [i for i in Instalacion.objects.filter(activa=True) if user_can_access_instalacion(request.user, i)]
+    resultado = {i.id: [] for i in permitidas}
+    for instalacion_id, categoria in (DocumentoInstalacion.objects
+                                      .filter(instalacion__in=permitidas).order_by()
+                                      .values_list("instalacion_id", "categoria").distinct()):
+        resultado[instalacion_id].append(categoria)
+    return Response(resultado)
+
+
 @api_view(["GET", "POST"])
 @permission_classes([IsAuthenticated])
 def documentos_por_instalacion(request, instalacion_id: int):

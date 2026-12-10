@@ -16,6 +16,7 @@ urlpatterns = [
         "instalaciones/<int:instalacion_id>/documentos/zip/",
         views.documentos_instalacion_zip,
     ),
+    path("instalaciones/categorias/", views.categorias_por_instalacion),
     path("instalaciones/<int:instalacion_id>/documentos/", views.documentos_por_instalacion),
     path(
         "instalaciones/<int:instalacion_id>/documentos/<int:documento_id>/replace/",

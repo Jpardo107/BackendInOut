@@ -70,6 +70,17 @@ FUENTES = {
         "licencia": "Datos públicos IDE Chile",
         "observaciones": "La fuente no trae teléfonos: quedan pendientes de verificación.",
     },
+    "carabineros-unidades": {
+        "nombre": "Unidades vigentes de Carabineros (carabineros.cl)",
+        "institucion": "Carabineros de Chile",
+        "url": "https://www.carabineros.cl/buscar-unidades",
+        "url_ficha": "https://www.carabineros.cl/buscar-unidades",
+        "tipo": "arcgis",
+        "fecha_publicacion": "Publicación vigente del buscador oficial",
+        "licencia": "Información pública institucional",
+        "observaciones": "Aporta teléfonos de comisarías, subcomisarías, tenencias y retenes, y unidades que no estaban en la capa de 2014. "
+                         "No publica teléfonos de cuadrante (se obtienen en el 139 o en cada comisaría).",
+    },
     "pdi-unidades": {
         "nombre": "PDI · Unidades operativas",
         "institucion": "Policía de Investigaciones de Chile (publicado por MINVU)",

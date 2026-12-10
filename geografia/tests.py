@@ -236,3 +236,22 @@ class LargosTests(TestCase):
                 valor = definicion.get(campo.name)
                 if isinstance(valor, str) and getattr(campo, "max_length", None):
                     self.assertLessEqual(len(valor), campo.max_length, f"{clave}.{campo.name}")
+
+
+class CarabinerosCLTests(TestCase):
+    def test_lee_unidades_de_la_pagina_oficial(self):
+        from .importadores.oficiales import unidades_carabineros_cl
+
+        datos = '{"state":{"results":[{"id":531,"name":"7 Comisaría Renca","type":"comisaria","phone":"22 9223980",' \
+                '"quadrant":null,"comuna":"Renca","latitude":-33.40,"longitude":-70.70}],"totalDocs":1}}'
+        escapado = json.dumps(datos)[1:-1]
+        html = f'<script>self.__next_f.push([1,"{escapado}"])</script>'
+        unidades = unidades_carabineros_cl(html)
+        self.assertEqual(unidades[0]["phone"], "22 9223980")
+        self.assertEqual(unidades[0]["name"], "7 Comisaría Renca")
+
+    def test_formato_desconocido_falla_sin_tocar_datos(self):
+        from .importadores.oficiales import unidades_carabineros_cl
+
+        with self.assertRaises(ErrorImportacion):
+            unidades_carabineros_cl("<html>sin datos</html>")

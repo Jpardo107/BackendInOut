@@ -1,11 +1,14 @@
 """Importadores de fuentes oficiales: Carabineros, PDI y DPA (ArcGIS MINVU), Bomberos y MINSAL (shapefile)."""
 import hashlib
 import io
+import json
+import re
+import time
 
 import shapefile
 
 from ..constantes import NUMERO_EMERGENCIA_POR_CATEGORIA, REGIONES
-from ..geo import coordenadas_validas, normalizar, preparar_poligono, titulo
+from ..geo import coordenadas_validas, haversine_km, normalizar, preparar_poligono, titulo
 from ..models import AreaAdministrativa, CuadrantePolicial, ServicioEmergencia
 from .base import ErrorImportacion, Importador, ajustar_largos, aplicar_registros, descargar, descargar_json, leer_zip
 
@@ -203,6 +206,97 @@ class UnidadesPDI(Importador):
         return aplicar_registros(ServicioEmergencia, fuente, registros)
 
 
+# ---------------------------------------------------------------- Carabineros: buscador oficial de unidades
+
+REGIONES_CARABINEROS_CL = {
+    "arica-y-parinacota": "15", "tarapaca": "01", "antofagasta": "02", "atacama": "03", "coquimbo": "04",
+    "valparaiso": "05", "metropolitana": "13", "ohiggins": "06", "maule": "07", "nuble": "16", "biobio": "08",
+    "araucania": "09", "los-rios": "14", "los-lagos": "10", "aysen": "11", "magallanes": "12",
+}
+TIPOS_EQUIVALENTES = {"comisaria": {"comisaria"}, "subcomisaria": {"subcomisaria"}, "tenencia": {"tenencia"}, "reten": {"reten", "avanzada"}}
+DISTANCIA_MISMO_CUARTEL_KM = 0.15
+DISTANCIA_MISMO_CUARTEL_TIPO_KM = 0.35
+
+
+def unidades_carabineros_cl(html_pagina):
+    """Extrae la lista de unidades que la página oficial incluye en su carga de datos (Next.js)."""
+    trozos = re.findall(r'self\.__next_f\.push\(\[1,"((?:[^"\\]|\\.)*)"\]\)', html_pagina)
+    texto = "".join(json.loads(f'"{t}"') for t in trozos)
+    inicio = texto.find('"results":')
+    if inicio < 0:
+        raise ErrorImportacion("La página de carabineros.cl cambió de formato: no se encontró la lista de unidades.")
+    resultados, _ = json.JSONDecoder().raw_decode(texto[inicio + len('"results":'):])
+    return resultados
+
+
+class UnidadesCarabinerosCL(Importador):
+    """Buscador oficial de unidades de carabineros.cl (una consulta por región).
+
+    Las unidades que coinciden con un cuartel ya importado (misma ubicación) le aportan el teléfono oficial;
+    las que no estaban en la capa de 2014 se agregan como unidades nuevas de esta fuente.
+    """
+
+    clave = "carabineros-unidades"
+    minimo_registros = 300
+
+    def obtener(self, fuente):
+        registros = []
+        for slug, region_codigo in REGIONES_CARABINEROS_CL.items():
+            pagina = descargar(self.url, params={"region": slug}).decode("utf-8", "ignore")
+            for u in unidades_carabineros_cl(pagina):
+                if u.get("type") == "prefectura" or not coordenadas_validas(u.get("latitude"), u.get("longitude")):
+                    continue
+                telefono = _texto(u.get("phone"))
+                nombre = _texto(u.get("name"))
+                if normalizar(nombre) in {"CARABINEROS", "CARABINEROS DE CHILE", ""}:
+                    nombre = f"{titulo(_texto(u.get('type')))} {u.get('comuna') or ''}".strip()
+                registros.append({
+                    "clave_externa": f"ccl-{u['id']}",
+                    "nombre": nombre,
+                    "institucion": "Carabineros de Chile",
+                    "categoria": ServicioEmergencia.Categoria.CARABINEROS,
+                    "subcategoria": _texto(u.get("type")).lower(),
+                    "region_codigo": region_codigo,
+                    "region": REGIONES.get(region_codigo, ""),
+                    "comuna": _texto(u.get("comuna")),
+                    "direccion": titulo(_texto(u.get("address"))),
+                    "latitud": float(u["latitude"]), "longitud": float(u["longitude"]),
+                    "telefono": telefono,
+                    "telefono_emergencia": NUMERO_EMERGENCIA_POR_CATEGORIA["carabineros"],
+                    "atributos_originales": u,
+                })
+            time.sleep(1)  # consultas espaciadas: es el sitio institucional
+        return None, registros
+
+    def escribir(self, fuente, registros):
+        existentes = list(ServicioEmergencia.objects.filter(fuente__clave="carabineros-cuarteles")
+                          .values("id", "latitud", "longitud", "subcategoria"))
+        nuevos, enriquecidos, telefonos = [], 0, 0
+        for registro in registros:
+            lat, lon = registro["latitud"], registro["longitud"]
+            candidato = min(((haversine_km(lat, lon, e["latitud"], e["longitud"]), e) for e in existentes
+                             if abs(e["latitud"] - lat) < 0.01 and abs(e["longitud"] - lon) < 0.01),
+                            key=lambda x: x[0], default=None)
+            mismo = candidato and (candidato[0] <= DISTANCIA_MISMO_CUARTEL_KM or (
+                candidato[0] <= DISTANCIA_MISMO_CUARTEL_TIPO_KM
+                and candidato[1]["subcategoria"] in TIPOS_EQUIVALENTES.get(registro["subcategoria"], {registro["subcategoria"]})))
+            if not mismo:
+                nuevos.append(registro)
+                continue
+            cuartel = ServicioEmergencia.objects.get(pk=candidato[1]["id"])
+            cuartel.atributos_originales = {**cuartel.atributos_originales, "carabineros_cl": registro["atributos_originales"]}
+            campos = ["atributos_originales"]
+            if registro["telefono"] and "telefono" not in cuartel.campos_bloqueados and cuartel.telefono != registro["telefono"]:
+                cuartel.telefono = registro["telefono"]
+                cuartel.atributos_originales["telefono_fuente"] = fuente.nombre
+                campos.append("telefono")
+                telefonos += 1
+            cuartel.save(update_fields=campos + ["actualizado_en"])
+            enriquecidos += 1
+        resumen = aplicar_registros(ServicioEmergencia, fuente, nuevos)
+        return {**resumen, "cuarteles_enriquecidos": enriquecidos, "telefonos_agregados": telefonos, "unidades_nuevas": len(nuevos)}
+
+
 # ---------------------------------------------------------------- DPA
 
 class _AreasDPA(Importador):
@@ -394,7 +488,7 @@ class EstablecimientosMINSAL(Importador):
 
 IMPORTADORES = {
     imp.clave: imp for imp in (
-        RegionesDPA, ComunasDPA, CuadrantesCarabineros, CuartelesCarabineros, UnidadesPDI,
+        RegionesDPA, ComunasDPA, CuadrantesCarabineros, CuartelesCarabineros, UnidadesCarabinerosCL, UnidadesPDI,
         CuartelesBomberos, EstablecimientosMINSAL,
     )
 }
