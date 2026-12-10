@@ -1,0 +1,383 @@
+"""Importadores de fuentes oficiales: Carabineros, PDI y DPA (ArcGIS MINVU), Bomberos y MINSAL (shapefile)."""
+import hashlib
+import io
+
+import shapefile
+
+from ..constantes import NUMERO_EMERGENCIA_POR_CATEGORIA, REGIONES
+from ..geo import coordenadas_validas, normalizar, preparar_poligono, titulo
+from ..models import AreaAdministrativa, CuadrantePolicial, ServicioEmergencia
+from .base import ErrorImportacion, Importador, aplicar_registros, descargar, descargar_json, leer_zip
+
+LOTE_POLIGONOS = 50
+LOTE_PUNTOS = 500
+
+
+def consultar_capa_arcgis(url_capa, campos="*", lote=LOTE_PUNTOS, where="1=1", extra=None):
+    """Descarga todos los elementos de una capa ArcGIS REST en GeoJSON WGS84, por lotes de OBJECTID."""
+    ids = descargar_json(f"{url_capa}/query", params={"where": where, "returnIdsOnly": "true", "f": "json"})
+    object_ids = sorted(ids.get("objectIds") or [])
+    if not object_ids:
+        raise ErrorImportacion("La capa no devolvió identificadores")
+    features = []
+    for inicio in range(0, len(object_ids), lote):
+        bloque = object_ids[inicio:inicio + lote]
+        datos = descargar_json(f"{url_capa}/query", data={
+            "objectIds": ",".join(map(str, bloque)), "outFields": campos, "returnGeometry": "true",
+            "outSR": "4326", "f": "geojson", **(extra or {}),
+        })
+        features.extend(datos.get("features") or [])
+    if len(features) != len(object_ids):
+        raise ErrorImportacion(f"Se esperaban {len(object_ids)} elementos y llegaron {len(features)}")
+    return sorted(features, key=lambda f: f["properties"].get("OBJECTID") or 0)
+
+
+def _texto(valor):
+    valor = "" if valor is None else str(valor).strip()
+    return "" if valor in {"0", "None"} else valor
+
+
+def _region_por_codigo(codigo):
+    codigo = str(codigo or "").zfill(2)[:2]
+    return codigo if codigo in REGIONES else ""
+
+
+def _region_por_nombre(nombre):
+    objetivo = normalizar(nombre).replace("REGION ", "").replace("DE SANTIAGO", "").strip()
+    for codigo, region in REGIONES.items():
+        candidato = normalizar(region).replace("DE SANTIAGO", "").strip()
+        if objetivo and (objetivo == candidato or objetivo in candidato or candidato in objetivo):
+            return codigo
+    return ""
+
+
+# ---------------------------------------------------------------- Carabineros
+
+class CuadrantesCarabineros(Importador):
+    clave = "carabineros-cuadrantes"
+    minimo_registros = 100
+
+    def obtener(self, fuente):
+        features = consultar_capa_arcgis(self.url, lote=LOTE_POLIGONOS)
+        registros, errores, claves = [], [], set()
+        for f in features:
+            p = f["properties"]
+            clave = str(p.get("CUA_CODIGO") or f"OBJ-{p.get('OBJECTID')}")
+            if clave in claves:
+                # La capa trae algunos CUA_CODIGO repetidos: se conservan ambos polígonos.
+                clave = f"{clave}-{p.get('OBJECTID')}"
+            claves.add(clave)
+            try:
+                geometria, simple, (minx, miny, maxx, maxy), (clat, clon) = preparar_poligono(f["geometry"])
+            except (ValueError, TypeError, KeyError) as error:
+                errores.append(f"{p.get('OBJECTID')}: {error}")
+                continue
+            region_codigo = _region_por_codigo(p.get("COM_CODIGO"))
+            registros.append({
+                "clave_externa": clave,
+                "codigo_oficial": _texto(p.get("CUA_CODIGO")),
+                "numero": _texto(p.get("NUM_CUAD")),
+                "region_codigo": region_codigo,
+                "region": REGIONES.get(region_codigo, ""),
+                "comuna_codigo": _texto(p.get("COM_CODIGO")),
+                "comuna": titulo(_texto(p.get("COMUNA"))),
+                "unidad": _texto(p.get("UNIDAD")),
+                "unidad_codigo": _texto(p.get("UNI_CODIGO")),
+                "destacamento": _texto(p.get("DESTACAMEN")),
+                "prefectura": _texto(p.get("PREFECTURA")),
+                "zona": _texto(p.get("ZONA")),
+                "descripcion": _texto(p.get("CUA_DESCRI")),
+                "tipo": _texto(p.get("CUA_TIPO")),
+                "estado": _texto(p.get("CUA_ESTADO")),
+                "anio": _texto(p.get("CUA_ANO")),
+                "superficie_km2": p.get("SUP_KM2") or (round(p["CUA_SUP"] / 100, 3) if p.get("CUA_SUP") else None),
+                "geometria": geometria, "geometria_simplificada": simple,
+                "min_lon": minx, "min_lat": miny, "max_lon": maxx, "max_lat": maxy,
+                "centro_lat": clat, "centro_lon": clon,
+                "atributos_originales": p,
+            })
+        if errores and len(errores) > len(features) * 0.05:
+            raise ErrorImportacion(f"Demasiadas geometrías inválidas ({len(errores)}): {errores[:5]}")
+        self.errores = errores
+        return features, registros
+
+    def escribir(self, fuente, registros):
+        return aplicar_registros(CuadrantePolicial, fuente, registros)
+
+
+SUBCATEGORIAS_CARABINEROS = {
+    "COMISARIA": "comisaria", "SUBCOMISARIA": "subcomisaria", "SUBCOMISARIA CARRETERAS": "subcomisaria",
+    "TENENCIA": "tenencia", "TENENCIA CARRETERAS": "tenencia", "RETEN": "reten", "AVANZADA": "avanzada",
+    "GARITA COMUNITARIA": "garita", "PUESTO DE CONTROL": "puesto_control",
+}
+
+
+def _direccion(*partes):
+    texto = " ".join(_texto(p) for p in partes if _texto(p))
+    return titulo(texto)
+
+
+class CuartelesCarabineros(Importador):
+    clave = "carabineros-cuarteles"
+    minimo_registros = 100
+
+    def obtener(self, fuente):
+        features = consultar_capa_arcgis(self.url)
+        registros = []
+        for f in features:
+            p = f["properties"]
+            lon, lat = (f.get("geometry") or {}).get("coordinates", [None, None])[:2]
+            if not coordenadas_validas(lat, lon):
+                continue
+            tipo = normalizar(p.get("TIPO_DE_UN"))
+            region_codigo = _region_por_codigo(p.get("RG")) or _region_por_nombre(p.get("NOMBRE_REG"))
+            registros.append({
+                # UNID_ENCRI se repite entre cuarteles de una misma unidad: la clave combina nombre, tipo y posición.
+                "clave_externa": hashlib.sha1(
+                    f"{p.get('UNI_COD')}|{p.get('NOMBRE_UNI')}|{tipo}|{round(lat, 5)}|{round(lon, 5)}".encode()).hexdigest()[:24],
+                "nombre": _texto(p.get("NOMBRE_UNI")),
+                "institucion": "Carabineros de Chile",
+                "categoria": ServicioEmergencia.Categoria.CARABINEROS,
+                "subcategoria": SUBCATEGORIAS_CARABINEROS.get(tipo, normalizar(tipo).lower().replace(" ", "_")),
+                "region_codigo": region_codigo,
+                "region": REGIONES.get(region_codigo, ""),
+                "comuna": titulo(_texto(p.get("NOMBRE_COM"))),
+                "direccion": _direccion(p.get("TIPO_DE_VI"), p.get("NOMBRE_DE"), p.get("NUMERO")),
+                "latitud": lat, "longitud": lon,
+                "telefono_emergencia": NUMERO_EMERGENCIA_POR_CATEGORIA["carabineros"],
+                "codigo_institucional": _texto(p.get("UNI_COD")),
+                "atributos_originales": p,
+            })
+        return [f["properties"] for f in features], registros
+
+    def escribir(self, fuente, registros):
+        return aplicar_registros(ServicioEmergencia, fuente, registros)
+
+
+class UnidadesPDI(Importador):
+    clave = "pdi-unidades"
+    minimo_registros = 50
+
+    def obtener(self, fuente):
+        features = consultar_capa_arcgis(self.url)
+        registros = []
+        for f in features:
+            p = f["properties"]
+            lon, lat = (f.get("geometry") or {}).get("coordinates", [None, None])[:2]
+            if not coordenadas_validas(lat, lon):
+                continue
+            region_codigo = _region_por_nombre(p.get("REGION"))
+            registros.append({
+                "clave_externa": str(p.get("OBJECTID")),
+                "nombre": titulo(_texto(p.get("NOM_UNID"))),
+                "institucion": "Policía de Investigaciones de Chile",
+                "categoria": ServicioEmergencia.Categoria.PDI,
+                "subcategoria": normalizar(p.get("TIPO_UNID")).lower().replace(" ", "_"),
+                "region_codigo": region_codigo,
+                "region": REGIONES.get(region_codigo, ""),
+                "comuna": titulo(_texto(p.get("COMUNA"))),
+                "direccion": _direccion(p.get("NOM_VIAL"), p.get("NUM_2")),
+                "latitud": lat, "longitud": lon,
+                "telefono_emergencia": NUMERO_EMERGENCIA_POR_CATEGORIA["pdi"],
+                "estado_operativo": titulo(_texto(p.get("CATEGORIA"))),
+                "atributos_originales": p,
+            })
+        return [f["properties"] for f in features], registros
+
+    def escribir(self, fuente, registros):
+        return aplicar_registros(ServicioEmergencia, fuente, registros)
+
+
+# ---------------------------------------------------------------- DPA
+
+class _AreasDPA(Importador):
+    tipo = None
+
+    def obtener(self, fuente):
+        # Los polígonos completos pesan ~2 MB por región y el servidor los rechaza en lote:
+        # se piden generalizados a ~10 m (suficiente para visualizar y asignar comunas).
+        features = consultar_capa_arcgis(self.url, lote=self.lote, extra={"maxAllowableOffset": "0.0001", "geometryPrecision": "6"})
+        registros = []
+        for f in features:
+            p = f["properties"]
+            geometria, simple, (minx, miny, maxx, maxy), _ = preparar_poligono(f["geometry"])
+            codigo = str(p.get("CUT_COM") if self.tipo == "comuna" else p.get("CUT_REG")).zfill(5 if self.tipo == "comuna" else 2)
+            region_codigo = str(p.get("CUT_REG")).zfill(2)
+            registros.append({
+                "tipo": self.tipo, "codigo": codigo,
+                "nombre": titulo(_texto(p.get("COMUNA") if self.tipo == "comuna" else p.get("REGION"))),
+                "region_codigo": region_codigo, "region_nombre": REGIONES.get(region_codigo, titulo(_texto(p.get("REGION")))),
+                "geometria": geometria, "geometria_simplificada": simple,
+                "min_lon": minx, "min_lat": miny, "max_lon": maxx, "max_lat": maxy,
+                "atributos_originales": p,
+            })
+        return [f["properties"] for f in features], registros
+
+    def escribir(self, fuente, registros):
+        resumen = {"creados": 0, "actualizados": 0}
+        for registro in registros:
+            _, creado = AreaAdministrativa.objects.update_or_create(
+                tipo=registro.pop("tipo"), codigo=registro.pop("codigo"), defaults={**registro, "fuente": fuente},
+            )
+            resumen["creados" if creado else "actualizados"] += 1
+        return resumen
+
+
+class RegionesDPA(_AreasDPA):
+    clave = "dpa-regiones"
+    tipo = "region"
+    lote = 2
+    minimo_registros = 16
+
+
+class ComunasDPA(_AreasDPA):
+    clave = "dpa-comunas"
+    tipo = "comuna"
+    lote = 15
+    minimo_registros = 300
+
+
+# ---------------------------------------------------------------- Shapefiles
+
+def leer_shapefile_zip(contenido, encoding="utf-8"):
+    """Devuelve (registros_dict, formas) del primer .shp del ZIP. Exige WGS84 o reproyecta con el .prj."""
+    archivo = leer_zip(contenido)
+    nombres = archivo.namelist()
+    shp = next((n for n in nombres if n.lower().endswith(".shp")), None)
+    if not shp:
+        raise ErrorImportacion("El ZIP no contiene un archivo .shp")
+    base = shp[:-4]
+    partes = {ext: io.BytesIO(archivo.read(f"{base}.{ext}")) for ext in ("shp", "shx", "dbf") if f"{base}.{ext}" in nombres}
+    if "dbf" not in partes:
+        raise ErrorImportacion("El shapefile no trae .dbf")
+    prj = archivo.read(f"{base}.prj").decode("utf-8", "ignore") if f"{base}.prj" in nombres else ""
+    lector = shapefile.Reader(shp=partes["shp"], shx=partes.get("shx"), dbf=partes["dbf"], encoding=encoding)
+    transformar = transformador_desde_prj(prj)
+    filas = []
+    for forma_registro in lector.iterShapeRecords():
+        geo = forma_registro.shape.__geo_interface__ if forma_registro.shape.shapeType else None
+        if geo and transformar:
+            from shapely.geometry import mapping, shape
+            from shapely.ops import transform
+            geo = mapping(transform(transformar, shape(geo)))
+        filas.append((forma_registro.record.as_dict(), geo))
+    return filas
+
+
+def transformador_desde_prj(prj):
+    """None si ya es WGS84 geográfico; si no, función (x, y) -> (lon, lat) con PyProj."""
+    if not prj or ("GEOGCS" in prj and "PROJCS" not in prj and "WGS" in prj.upper()):
+        return None
+    from pyproj import CRS, Transformer
+    origen = CRS.from_wkt(prj)
+    return Transformer.from_crs(origen, CRS.from_epsg(4326), always_xy=True).transform
+
+
+class CuartelesBomberos(Importador):
+    clave = "bomberos-catastro-2025"
+    minimo_registros = 500
+
+    def obtener(self, fuente):
+        contenido = self.contenido or descargar(self.url, timeout=180)
+        filas = leer_shapefile_zip(contenido)
+        registros = []
+        for atributos, geo in filas:
+            lat, lon = atributos.get("LATITUD"), atributos.get("LONGITUD")
+            if not coordenadas_validas(lat, lon) and geo:
+                lon, lat = geo["coordinates"][:2]
+            if not coordenadas_validas(lat, lon):
+                continue
+            cuerpo = _texto(atributos.get("CUERPO"))
+            compania = _texto(atributos.get("N_COMPA"))
+            direccion = _texto(atributos.get("DIRECCION"))
+            region_codigo = _region_por_nombre(atributos.get("REGION"))
+            clave = hashlib.sha1(f"{cuerpo}|{compania}|{direccion}|{round(lat, 5)}|{round(lon, 5)}".encode()).hexdigest()[:20]
+            registros.append({
+                "clave_externa": clave,
+                "nombre": f"{compania} · Cuerpo de Bomberos de {cuerpo}".strip(" ·") if compania else f"Cuerpo de Bomberos de {cuerpo}",
+                "institucion": f"Cuerpo de Bomberos de {cuerpo}" if cuerpo else "Bomberos de Chile",
+                "categoria": ServicioEmergencia.Categoria.BOMBEROS,
+                "subcategoria": normalizar(atributos.get("TIPOLOGIA_")).lower().replace(" ", "_") or "cuartel",
+                "region_codigo": region_codigo,
+                "region": REGIONES.get(region_codigo, ""),
+                "direccion": direccion,
+                "latitud": float(lat), "longitud": float(lon),
+                "telefono_emergencia": NUMERO_EMERGENCIA_POR_CATEGORIA["bomberos"],
+                "estado_operativo": _texto(atributos.get("ESTADO_CUA")),
+                "codigo_institucional": compania,
+                "atributos_originales": {k: v for k, v in atributos.items() if k != "GEOM_3857"},
+            })
+        return contenido, registros
+
+    def escribir(self, fuente, registros):
+        return aplicar_registros(ServicioEmergencia, fuente, registros)
+
+
+# Tipos MINSAL que se importan como servicios de emergencia, con su subcategoría.
+TIPOS_MINSAL = {
+    "HOSPITAL": "hospital",
+    "HOSPITAL DE DIA": "hospital",
+    "CLINICA": "clinica",
+    "SERVICIO DE ATENCION PRIMARIA DE URGENCIA SAPU": "sapu",
+    "SERVICIO DE ATENCION PRIMARIA DE URGENCIA DE ALTA RESOLUTIVIDAD SAR": "sar",
+    "SERVICIO DE URGENCIA RURAL SUR": "sur",
+    "CENTRO DE SALUD FAMILIAR CESFAM": "cesfam",
+}
+
+
+class EstablecimientosMINSAL(Importador):
+    clave = "minsal-establecimientos"
+    minimo_registros = 1000
+
+    def obtener(self, fuente):
+        contenido = self.contenido or descargar(self.url, timeout=180)
+        filas = leer_shapefile_zip(contenido)
+        registros = []
+        for a, geo in filas:
+            tipo = normalizar(a.get("TIPO"))
+            urgencia = normalizar(a.get("URGENCIA")) == "SI"
+            subcategoria = TIPOS_MINSAL.get(tipo)
+            if not subcategoria and not urgencia:
+                continue
+            lat, lon = a.get("LATITUD"), a.get("LONGITUD")
+            if not coordenadas_validas(lat, lon):
+                continue
+            tipo_urgencia = _texto(a.get("TIPO_URGE"))
+            if subcategoria in {"hospital", "clinica"} and urgencia and "HOSPITALARIA" in normalizar(tipo_urgencia):
+                subcategoria = f"{subcategoria}_urgencia"
+            region_codigo = _region_por_codigo(a.get("CUT_REGION") or a.get("COD_REG"))
+            telefono = _texto(a.get("FONO"))
+            registros.append({
+                "clave_externa": str(int(a["COD_VIG"])) if a.get("COD_VIG") else f"ID-{a.get('ID')}",
+                "nombre": _texto(a.get("NOMBRE")),
+                "institucion": _texto(a.get("DEPENDENC")) or "Ministerio de Salud",
+                "categoria": ServicioEmergencia.Categoria.SALUD,
+                "subcategoria": subcategoria or "otro_con_urgencia",
+                "region_codigo": region_codigo,
+                "region": REGIONES.get(region_codigo, ""),
+                "comuna": _texto(a.get("NOM_COMUNA") or a.get("NOM_COM")),
+                "direccion": " ".join(x for x in (_texto(a.get("DIRECCION")), _texto(a.get("NUMERO"))) if x),
+                "latitud": float(lat), "longitud": float(lon),
+                "telefono": telefono,
+                "telefono_emergencia": NUMERO_EMERGENCIA_POR_CATEGORIA["salud"] if urgencia else "",
+                # Solo se marca urgencia cuando MINSAL lo informa (campo URGENCIA).
+                "atencion_urgencia": urgencia,
+                "horario": tipo_urgencia if urgencia and tipo_urgencia != "No Aplica" else "",
+                "codigo_institucional": str(int(a["COD_VIG"])) if a.get("COD_VIG") else "",
+                "estado_operativo": _texto(a.get("ESTADO")),
+                "atributos_originales": {k: v for k, v in a.items() if k != "IR_GOOGLE"},
+            })
+        return contenido, registros
+
+    def escribir(self, fuente, registros):
+        return aplicar_registros(ServicioEmergencia, fuente, registros)
+
+
+IMPORTADORES = {
+    imp.clave: imp for imp in (
+        RegionesDPA, ComunasDPA, CuadrantesCarabineros, CuartelesCarabineros, UnidadesPDI,
+        CuartelesBomberos, EstablecimientosMINSAL,
+    )
+}
+
+ORDEN_SINCRONIZACION = list(IMPORTADORES)

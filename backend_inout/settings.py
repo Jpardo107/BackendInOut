@@ -60,6 +60,8 @@ INSTALLED_APPS = [
     'contacto',
     'google_reviews',
     'vivadent',
+    'directivas',
+    'geografia',
 ]
 
 REST_FRAMEWORK = {
@@ -171,6 +173,15 @@ R2_ACCESS_KEY_ID = os.getenv("R2_ACCESS_KEY_ID")
 R2_SECRET_ACCESS_KEY = os.getenv("R2_SECRET_ACCESS_KEY")
 R2_BUCKET_NAME = os.getenv("R2_BUCKET_NAME")
 R2_ENDPOINT_URL = os.getenv("R2_ENDPOINT_URL")
+
+# Georreferenciación: proveedores externos configurables (solo se consultan bajo pedido y con caché).
+GEO_USER_AGENT = os.getenv("GEO_USER_AGENT", "INOUT-backend/1.0 (contacto@inout.cl)")
+GEO_HTTP_TIMEOUT = int(os.getenv("GEO_HTTP_TIMEOUT", "60"))
+GEOCODER_PROVIDER = os.getenv("GEOCODER_PROVIDER", "nominatim")
+GEOCODER_URL = os.getenv("GEOCODER_URL", "https://nominatim.openstreetmap.org/search")
+GEOCODER_EMAIL = os.getenv("GEOCODER_EMAIL", "")
+ROUTING_URL = os.getenv("ROUTING_URL", "https://router.project-osrm.org")
+ROUTING_PROFILE = os.getenv("ROUTING_PROFILE", "driving")
 
 # Render termina TLS en su proxy; así build_absolute_uri genera https:// para las fotos.
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")

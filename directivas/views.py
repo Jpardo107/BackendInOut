@@ -1,0 +1,300 @@
+from datetime import timedelta
+
+from django.db import transaction
+from django.http import HttpResponse
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from django.utils.text import slugify
+from rest_framework import mixins, permissions, status, viewsets
+from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
+from rest_framework.parsers import FormParser, MultiPartParser
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from instalacion.models import Instalacion
+
+from . import excel
+from .alertas import alertas_activas, hoy
+from .models import ActividadDirectiva, AvisoEnviado, Directiva, DirectivaGuardia, ReglaAlerta
+from .schema import BLOQUES, BLOQUES_POR_KEY, DOCUMENTOS, FUNCIONES_SUPERVISOR, calcular_progreso, schema_publico
+from .serializers import (
+    ActividadSerializer, AvisoEnviadoSerializer, DirectivaGuardiaSerializer, DirectivaSerializer, ReglaAlertaSerializer,
+)
+
+# Actualizaciones del mismo usuario sobre el mismo bloque se agrupan en una sola línea de actividad.
+VENTANA_ACTIVIDAD = timedelta(minutes=30)
+
+
+def _nombre(usuario):
+    if not usuario or not usuario.is_authenticated:
+        return "Sistema"
+    inicial = (usuario.nombres or " ")[0]
+    return f"{inicial}. {(usuario.apellidos or '').split(' ')[0]}".strip()
+
+
+def registrar_actividad(directiva, usuario, texto, agrupar=False):
+    if agrupar:
+        reciente = ActividadDirectiva.objects.filter(
+            directiva=directiva, usuario=usuario, texto=texto,
+            creado_en__gte=timezone.now() - VENTANA_ACTIVIDAD,
+        ).first()
+        if reciente:
+            reciente.save(update_fields=["creado_en"])
+            return
+    ActividadDirectiva.objects.create(directiva=directiva, usuario=usuario, texto=texto)
+
+
+def _faltantes(progreso):
+    """Texto corto con lo pendiente, p. ej. «Bloque 6 sin datos · faltan 2 datos del bloque 2»."""
+    sin_datos = [str(b["numero"]) for b in progreso["bloques"] if b["avance"] == 0]
+    partes = []
+    if sin_datos:
+        lista = sin_datos[0] if len(sin_datos) == 1 else f"{', '.join(sin_datos[:-1])} y {sin_datos[-1]}"
+        partes.append(f"{'Bloque' if len(sin_datos) == 1 else 'Bloques'} {lista} sin datos")
+    for bloque in [b for b in progreso["bloques"] if 0 < b["avance"] < 100][:2]:
+        faltan = bloque["total"] - bloque["completados"]
+        partes.append(f"{'falta' if faltan == 1 else 'faltan'} {faltan} {'dato' if faltan == 1 else 'datos'} del bloque {bloque['numero']}")
+    texto = " · ".join(partes)
+    return texto[:1].upper() + texto[1:]
+
+
+def estado_directiva(directiva, progreso):
+    if directiva is None or progreso["total"] == 0:
+        return "sin_iniciar"
+    if directiva.enviada_en:
+        return "enviada"
+    return "lista" if progreso["total"] == 100 else "en_curso"
+
+
+def _es_supervisor(usuario):
+    return "supervisor" in str(getattr(getattr(usuario, "cargo", None), "nombre", "") or "").lower()
+
+
+class DirectivaViewSet(mixins.RetrieveModelMixin, mixins.UpdateModelMixin, viewsets.GenericViewSet):
+    """Ficha de directiva por instalación. El listado incluye las instalaciones aún sin ficha."""
+
+    queryset = Directiva.objects.select_related("instalacion", "supervisor").prefetch_related("guardias")
+    serializer_class = DirectivaSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def list(self, request):
+        directivas = {d.instalacion_id: d for d in self.get_queryset()}
+        alertas_por_directiva = {}
+        for alerta in alertas_activas():
+            if alerta["nivel"] in {"vencido", "critico"}:
+                alertas_por_directiva[alerta["directiva_id"]] = alertas_por_directiva.get(alerta["directiva_id"], 0) + 1
+        resultado = []
+        for inst in Instalacion.objects.filter(activa=True).order_by("nombre"):
+            directiva = directivas.get(inst.id)
+            progreso = calcular_progreso(directiva.datos, directiva.guardias.all()) if directiva else {
+                "bloques": [{"key": b["key"], "numero": b["numero"], "titulo": b["titulo"], "completados": 0,
+                             "total": 0, "avance": 0} for b in BLOQUES], "total": 0}
+            sup = directiva.supervisor if directiva else None
+            resultado.append({
+                "id": directiva.id if directiva else None,
+                "instalacion": {"id": inst.id, "nombre": inst.nombre, "direccion": inst.direccion,
+                                "comuna": inst.comuna, "zona": inst.zona},
+                "supervisor": {"id": sup.id, "nombre": f"{sup.nombres} {sup.apellidos}".strip()} if sup else None,
+                "progreso": progreso,
+                "estado": estado_directiva(directiva, progreso),
+                "faltantes": _faltantes(progreso) if directiva else "Sin datos cargados",
+                "alertas": alertas_por_directiva.get(directiva.id, 0) if directiva else 0,
+                "copiados": len(directiva.copiados) if directiva else 0,
+                "enviada_en": directiva.enviada_en if directiva else None,
+                "fecha_vencimiento": directiva.fecha_vencimiento if directiva else None,
+                "actualizado_en": directiva.actualizado_en if directiva else None,
+            })
+        return Response(resultado)
+
+    def create(self, request):
+        instalacion = get_object_or_404(Instalacion, pk=request.data.get("instalacion"), activa=True)
+        directiva, creada = Directiva.objects.get_or_create(
+            instalacion=instalacion,
+            defaults={"funciones": FUNCIONES_SUPERVISOR, "fecha_levantamiento": hoy(),
+                      "supervisor": request.user if _es_supervisor(request.user) else None,
+                      "actualizado_por": request.user},
+        )
+        if creada:
+            registrar_actividad(directiva, request.user, f"{_nombre(request.user)} inició la directiva de {instalacion.nombre}.")
+        return Response(self.get_serializer(directiva).data, status=status.HTTP_201_CREATED if creada else status.HTTP_200_OK)
+
+    def perform_update(self, serializer):
+        directiva = serializer.instance
+        antes = calcular_progreso(directiva.datos, directiva.guardias.all())
+        datos_nuevos = self.request.data.get("datos")
+        extra = {"actualizado_por": self.request.user}
+        bloques_tocados = []
+        if isinstance(datos_nuevos, dict):
+            datos = dict(directiva.datos or {})
+            for key, valor in datos_nuevos.items():
+                if key not in BLOQUES_POR_KEY:
+                    raise ValidationError({"datos": f"Bloque desconocido: {key}"})
+                if isinstance(valor, dict):
+                    actual = dict(datos.get(key) or {})
+                    for campo, valor_campo in valor.items():
+                        actual[campo] = ({**(actual.get(campo) or {}), **valor_campo}
+                                         if isinstance(valor_campo, dict) else valor_campo)
+                    datos[key] = actual
+                else:
+                    datos[key] = valor
+                bloques_tocados.append(key)
+            extra["datos"] = datos
+        if not directiva.supervisor_id and _es_supervisor(self.request.user):
+            extra["supervisor"] = self.request.user
+        directiva = serializer.save(**extra)
+
+        despues = calcular_progreso(directiva.datos, directiva.guardias.all())
+        nombre = _nombre(self.request.user)
+        inst = directiva.instalacion.nombre
+        for key in bloques_tocados:
+            bloque = BLOQUES_POR_KEY[key]
+            previo = next(b for b in antes["bloques"] if b["key"] == key)["avance"]
+            actual = next(b for b in despues["bloques"] if b["key"] == key)["avance"]
+            if actual == 100 and previo < 100:
+                registrar_actividad(directiva, self.request.user, f"{nombre} completó el bloque {bloque['numero']} de {inst}.")
+            else:
+                registrar_actividad(directiva, self.request.user,
+                                    f"{nombre} actualizó el bloque {bloque['numero']} de {inst}.", agrupar=True)
+        if despues["total"] == 100 and antes["total"] < 100:
+            registrar_actividad(directiva, self.request.user, f"{inst} quedó con los 7 bloques completos.")
+
+    @action(detail=True, methods=["post"])
+    def copiado(self, request, pk=None):
+        directiva = self.get_object()
+        campos = request.data.get("campos") or []
+        copiados = set(directiva.copiados)
+        if request.data.get("valor", True):
+            copiados.update(campos)
+        else:
+            copiados.difference_update(campos)
+        directiva.copiados = sorted(copiados)
+        directiva.save(update_fields=["copiados"])
+        return Response({"copiados": directiva.copiados})
+
+    @action(detail=True, methods=["post"])
+    def enviar(self, request, pk=None):
+        directiva = self.get_object()
+        directiva.enviada_en = None if request.data.get("deshacer") else timezone.now()
+        directiva.save(update_fields=["enviada_en"])
+        if directiva.enviada_en:
+            registrar_actividad(directiva, request.user,
+                                f"{_nombre(request.user)} marcó la directiva de {directiva.instalacion.nombre} como enviada al portal.")
+        return Response(self.get_serializer(directiva).data)
+
+    @action(detail=True, methods=["post"], url_path="importar-excel", parser_classes=[MultiPartParser, FormParser])
+    def importar_excel(self, request, pk=None):
+        directiva = self.get_object()
+        archivo = request.FILES.get("archivo")
+        if not archivo:
+            raise ValidationError({"detail": "Adjunta la planilla .xlsx."})
+        try:
+            with transaction.atomic():
+                resumen = excel.importar(directiva, archivo)
+        except Exception as error:  # openpyxl lanza tipos variados ante archivos dañados
+            raise ValidationError({"detail": f"No se pudo leer la planilla: {error}"})
+        registrar_actividad(directiva, request.user,
+                            f"{_nombre(request.user)} importó la planilla Excel de {directiva.instalacion.nombre}.")
+        directiva.refresh_from_db()
+        return Response({"resumen": resumen, "directiva": self.get_serializer(directiva).data})
+
+    @action(detail=True, methods=["get"])
+    def excel(self, request, pk=None):
+        directiva = self.get_object()
+        respuesta = HttpResponse(
+            excel.exportar(directiva),
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        nombre = slugify(directiva.instalacion.nombre) or "directiva"
+        respuesta["Content-Disposition"] = f'attachment; filename="directiva-{nombre}.xlsx"'
+        return respuesta
+
+
+class DirectivaGuardiaViewSet(viewsets.ModelViewSet):
+    serializer_class = DirectivaGuardiaSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        queryset = DirectivaGuardia.objects.select_related("directiva__instalacion")
+        directiva = self.request.query_params.get("directiva")
+        return queryset.filter(directiva_id=directiva) if directiva else queryset
+
+    def perform_create(self, serializer):
+        guardia = serializer.save()
+        registrar_actividad(guardia.directiva, self.request.user,
+                            f"{_nombre(self.request.user)} agregó a {guardia.nombre_completo or guardia.rut} en {guardia.directiva.instalacion.nombre}.")
+
+    def perform_update(self, serializer):
+        fotos_antes = {k: getattr(serializer.instance, f"{k}_foto") for k in ("cedula", "os10", "antecedentes")}
+        guardia = serializer.save()
+        for documento, antes in fotos_antes.items():
+            if getattr(guardia, f"{documento}_foto") and getattr(guardia, f"{documento}_foto") != antes:
+                registrar_actividad(guardia.directiva, self.request.user,
+                                    f"{_nombre(self.request.user)} subió {DOCUMENTOS[documento].lower()} de {guardia.nombre_completo} ({guardia.directiva.instalacion.nombre}).")
+
+
+class ReglaAlertaViewSet(viewsets.ModelViewSet):
+    queryset = ReglaAlerta.objects.all()
+    serializer_class = ReglaAlertaSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+
+class SchemaView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        return Response(schema_publico())
+
+
+class AlertasView(APIView):
+    """GET: documentos que ya entraron en el plazo de aviso. POST: registra que se pidió la renovación."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        directivas = Directiva.objects.filter(instalacion__activa=True)
+        if request.query_params.get("mias"):
+            directivas = directivas.filter(supervisor=request.user)
+        if request.query_params.get("directiva"):
+            directivas = directivas.filter(pk=request.query_params["directiva"])
+        alertas = alertas_activas(directivas)
+        resumen = {
+            "vencidos": sum(1 for a in alertas if a["nivel"] == "vencido"),
+            "criticos": sum(1 for a in alertas if a["nivel"] == "critico"),
+            "proximos": sum(1 for a in alertas if a["nivel"] == "proximo"),
+        }
+        return Response({"resumen": resumen, "alertas": alertas})
+
+    def post(self, request):
+        referencia = str(request.data.get("referencia") or "")
+        documento = request.data.get("documento")
+        if documento not in DOCUMENTOS or ":" not in referencia:
+            raise ValidationError({"detail": "Documento o referencia inválidos."})
+        tipo, _, pk = referencia.partition(":")
+        objeto = get_object_or_404(DirectivaGuardia if tipo == "guardia" else Directiva, pk=pk)
+        objeto.renovaciones = {**objeto.renovaciones, documento: timezone.now().isoformat()}
+        objeto.save(update_fields=["renovaciones"])
+        directiva = objeto.directiva if tipo == "guardia" else objeto
+        quien = f" de {objeto.nombre_completo}" if tipo == "guardia" else ""
+        registrar_actividad(directiva, request.user,
+                            f"{_nombre(request.user)} pidió renovar {DOCUMENTOS[documento].lower()}{quien} ({directiva.instalacion.nombre}).")
+        return Response({"renovaciones": objeto.renovaciones})
+
+
+class ActividadView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        queryset = ActividadDirectiva.objects.select_related("directiva__instalacion")
+        if request.query_params.get("directiva"):
+            queryset = queryset.filter(directiva_id=request.query_params["directiva"])
+        return Response(ActividadSerializer(queryset[:30], many=True).data)
+
+
+class AvisosView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        dias = int(request.query_params.get("dias") or 1)
+        desde = timezone.now() - timedelta(days=dias)
+        return Response(AvisoEnviadoSerializer(AvisoEnviado.objects.filter(enviado_en__gte=desde)[:50], many=True).data)
