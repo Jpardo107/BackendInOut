@@ -128,7 +128,7 @@ longitud, telefono, horario, sitio_web, codigo, atencion_urgencia`.
 3. **No ejecutar las importaciones en la Shell del Web Service.** Comparten los 512 MB del plan Starter con el
    servidor web, y una importación llega a 600–800 MB: los cuadrantes rurales de Magallanes tienen más de 300 mil
    vértices. Usar un **Cron Job** aparte:
-   - Command: `python manage.py geo_sincronizar`
+   - Command: `python manage.py migrate && python manage.py geo_sincronizar` (aplica migraciones pendientes antes de importar)
    - Schedule: `0 9 1 * *` (mensual)
    - Plan: Standard (2 GB) o superior. Mismo repositorio, build y variables de entorno que el Web Service.
    - Para la primera carga: botón **Trigger Run**. Ninguna fuente está sincronizada todavía, así que importa todas (unos 10 minutos).
