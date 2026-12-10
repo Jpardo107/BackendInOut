@@ -50,6 +50,11 @@ de cuarteles de Carabineros, PDI y Bomberos, que las fuentes no publican. Mientr
 La región se recalcula con los límites comunales vigentes (DPA), porque las capas de Carabineros son anteriores a
 la creación de Ñuble y la codifican como Biobío.
 
+**carabineros.cl desde Render.** El sitio rechaza conexiones desde servidores fuera de Chile, como los de Render.
+La fuente `carabineros-unidades` intenta en línea y, si falla, usa la copia `geografia/datos/carabineros_unidades.json`
+(con su fecha de descarga, visible en la versión de la fuente). Para actualizarla, desde un equipo en Chile:
+`python manage.py geo_copia_carabineros`. Luego se commitea el archivo.
+
 ## Reglas implementadas
 
 - **Punto en polígono.** Estados `unico`, `limite` (toca más de un cuadrante a menos de ~15 m: se valida a mano) y

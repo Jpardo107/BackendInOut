@@ -255,3 +255,13 @@ class CarabinerosCLTests(TestCase):
 
         with self.assertRaises(ErrorImportacion):
             unidades_carabineros_cl("<html>sin datos</html>")
+
+    def test_sitio_inaccesible_usa_la_copia_del_repositorio(self):
+        from .importadores import oficiales
+
+        with mock.patch.object(oficiales, "descargar", side_effect=ErrorImportacion("Connection refused")):
+            imp = oficiales.UnidadesCarabinerosCL()
+            fuente = oficiales.obtener_fuente("carabineros-unidades")
+            _, registros = imp.obtener(fuente)
+        self.assertGreater(len(registros), 300)
+        self.assertIn("copia del", imp.origen)

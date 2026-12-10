@@ -4,13 +4,16 @@ import io
 import json
 import re
 import time
+from pathlib import Path
+
+from django.utils import timezone
 
 import shapefile
 
 from ..constantes import NUMERO_EMERGENCIA_POR_CATEGORIA, REGIONES
 from ..geo import coordenadas_validas, haversine_km, normalizar, preparar_poligono, titulo
 from ..models import AreaAdministrativa, CuadrantePolicial, ServicioEmergencia
-from .base import ErrorImportacion, Importador, ajustar_largos, aplicar_registros, descargar, descargar_json, leer_zip
+from .base import ErrorImportacion, Importador, ajustar_largos, aplicar_registros, descargar, descargar_json, leer_zip, obtener_fuente
 
 LOTE_POLIGONOS = 10
 LOTE_PUNTOS = 500
@@ -229,6 +232,26 @@ def unidades_carabineros_cl(html_pagina):
     return resultados
 
 
+COPIA_CARABINEROS_CL = Path(__file__).resolve().parent.parent / "datos" / "carabineros_unidades.json"
+
+
+def descargar_unidades_carabineros_cl(url):
+    """Unidades vigentes de las 16 regiones desde el buscador oficial: {slug_region: [unidades]}."""
+    regiones = {}
+    for slug in REGIONES_CARABINEROS_CL:
+        pagina = descargar(url, params={"region": slug}).decode("utf-8", "ignore")
+        regiones[slug] = unidades_carabineros_cl(pagina)
+        time.sleep(1)  # consultas espaciadas: es el sitio institucional
+    return regiones
+
+
+def guardar_copia_carabineros_cl(url, ruta=COPIA_CARABINEROS_CL):
+    regiones = descargar_unidades_carabineros_cl(url)
+    datos = {"fuente": url, "descargado": timezone.localdate().isoformat(), "regiones": regiones}
+    ruta.write_text(json.dumps(datos, ensure_ascii=False, indent=1), encoding="utf-8")
+    return datos
+
+
 class UnidadesCarabinerosCL(Importador):
     """Buscador oficial de unidades de carabineros.cl (una consulta por región).
 
@@ -240,10 +263,22 @@ class UnidadesCarabinerosCL(Importador):
     minimo_registros = 300
 
     def obtener(self, fuente):
+        # carabineros.cl rechaza conexiones desde servidores fuera de Chile (Render): en ese caso se usa la
+        # última copia descargada desde Chile (geo_copia_carabineros), guardada en el repositorio con su fecha.
+        try:
+            regiones = descargar_unidades_carabineros_cl(self.url)
+            self.origen = "en línea"
+        except ErrorImportacion as error:
+            if not COPIA_CARABINEROS_CL.exists():
+                raise
+            copia = json.loads(COPIA_CARABINEROS_CL.read_text(encoding="utf-8"))
+            regiones = copia["regiones"]
+            self.origen = f"copia del {copia['descargado']} (sitio no accesible: {str(error)[:120]})"
+            fuente.version = f"Copia descargada el {copia['descargado']}"
+            fuente.save(update_fields=["version"])
         registros = []
         for slug, region_codigo in REGIONES_CARABINEROS_CL.items():
-            pagina = descargar(self.url, params={"region": slug}).decode("utf-8", "ignore")
-            for u in unidades_carabineros_cl(pagina):
+            for u in regiones.get(slug, []):
                 if u.get("type") == "prefectura" or not coordenadas_validas(u.get("latitude"), u.get("longitude")):
                     continue
                 telefono = _texto(u.get("phone"))
@@ -265,7 +300,6 @@ class UnidadesCarabinerosCL(Importador):
                     "telefono_emergencia": NUMERO_EMERGENCIA_POR_CATEGORIA["carabineros"],
                     "atributos_originales": u,
                 })
-            time.sleep(1)  # consultas espaciadas: es el sitio institucional
         return None, registros
 
     def escribir(self, fuente, registros):
@@ -294,7 +328,8 @@ class UnidadesCarabinerosCL(Importador):
             cuartel.save(update_fields=campos + ["actualizado_en"])
             enriquecidos += 1
         resumen = aplicar_registros(ServicioEmergencia, fuente, nuevos)
-        return {**resumen, "cuarteles_enriquecidos": enriquecidos, "telefonos_agregados": telefonos, "unidades_nuevas": len(nuevos)}
+        return {**resumen, "origen": getattr(self, "origen", ""), "cuarteles_enriquecidos": enriquecidos,
+                "telefonos_agregados": telefonos, "unidades_nuevas": len(nuevos)}
 
 
 # ---------------------------------------------------------------- DPA
