@@ -153,10 +153,15 @@ def completar_comunas():
     Las capas de Carabineros son anteriores a la creación de Ñuble (2018) y codifican esas comunas como
     Biobío: la región se recalcula por ubicación para que los filtros regionales sean correctos.
     """
-    comunas = list(AreaAdministrativa.objects.filter(tipo="comuna"))
+    # Se construye cada polígono de a uno (sin cargar todo el JSON de una vez): cabe en 512 MB.
+    comunas, geometrias = [], []
+    for codigo, nombre, region_codigo, region_nombre, geometria in (
+            AreaAdministrativa.objects.filter(tipo="comuna")
+            .values_list("codigo", "nombre", "region_codigo", "region_nombre", "geometria").iterator(chunk_size=10)):
+        comunas.append(AreaAdministrativa(codigo=codigo, nombre=nombre, region_codigo=region_codigo, region_nombre=region_nombre))
+        geometrias.append(shape(geometria))
     if not comunas:
         return 0
-    geometrias = [shape(c.geometria) for c in comunas]
     arbol = STRtree(geometrias)
 
     def comuna_en(lat, lon):
@@ -167,7 +172,7 @@ def completar_comunas():
         return None
 
     actualizados = 0
-    for s in ServicioEmergencia.objects.only("latitud", "longitud", "comuna", "region_codigo", "region"):
+    for s in ServicioEmergencia.objects.only("latitud", "longitud", "comuna", "region_codigo", "region").iterator(chunk_size=500):
         comuna = comuna_en(s.latitud, s.longitud)
         if not comuna:
             continue
@@ -177,7 +182,7 @@ def completar_comunas():
         if any(getattr(s, k) != v for k, v in cambios.items()):
             ServicioEmergencia.objects.filter(pk=s.pk).update(**cambios)
             actualizados += 1
-    for c in CuadrantePolicial.objects.only("centro_lat", "centro_lon", "comuna", "region_codigo", "region"):
+    for c in CuadrantePolicial.objects.only("centro_lat", "centro_lon", "comuna", "region_codigo", "region").iterator(chunk_size=500):
         comuna = comuna_en(c.centro_lat, c.centro_lon)
         if not comuna:
             continue

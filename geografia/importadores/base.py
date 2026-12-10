@@ -11,6 +11,7 @@ import hashlib
 import io
 import json
 import logging
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -72,12 +73,6 @@ def leer_zip(contenido):
         raise ErrorImportacion("El archivo descargado no es un ZIP válido") from error
 
 
-def hash_contenido(contenido):
-    if not isinstance(contenido, (bytes, bytearray)):
-        contenido = json.dumps(contenido, sort_keys=True, ensure_ascii=False, default=str).encode()
-    return hashlib.sha256(contenido).hexdigest()
-
-
 def obtener_fuente(clave, **extra):
     existente = FuenteGeografica.objects.filter(clave=clave).first()
     if existente:
@@ -97,10 +92,18 @@ def _valor_registro(objeto, campo):
     return valor if not hasattr(valor, "isoformat") else valor.isoformat()
 
 
+def _tiene_campo(modelo, nombre):
+    return any(f.name == nombre for f in modelo._meta.fields)
+
+
 def aplicar_registros(modelo, fuente, registros, desactivar_faltantes=True, estado_nuevo=EstadoVerificacion.OFICIAL):
-    """Inserta o actualiza registros (dicts con clave_externa). Debe llamarse dentro de una transacción."""
+    """Inserta o actualiza registros (dicts con clave_externa). Debe llamarse dentro de una transacción.
+
+    Procesa de a un registro y solo mantiene en memoria las claves: las geometrías completas de una
+    fuente nacional no caben en la instancia de 512 MB.
+    """
     ahora = timezone.now()
-    existentes = {o.clave_externa: o for o in modelo.objects.filter(fuente=fuente)}
+    existentes = dict(modelo.objects.filter(fuente=fuente).values_list("clave_externa", "id"))
     vistos = set()
     resumen = {"creados": 0, "actualizados": 0, "sin_cambios": 0, "conflictos": 0, "desactualizados": 0}
     for registro in registros:
@@ -108,11 +111,12 @@ def aplicar_registros(modelo, fuente, registros, desactivar_faltantes=True, esta
         if clave in vistos:
             continue
         vistos.add(clave)
-        objeto = existentes.get(clave)
-        if objeto is None:
+        pk = existentes.get(clave)
+        if pk is None:
             modelo.objects.create(fuente=fuente, importado_en=ahora, estado_verificacion=estado_nuevo, **registro)
             resumen["creados"] += 1
             continue
+        objeto = modelo.objects.get(pk=pk)
         cambios, conflictos = [], {}
         for campo, valor in registro.items():
             if campo == "clave_externa" or _valor_registro(objeto, campo) == valor:
@@ -134,18 +138,21 @@ def aplicar_registros(modelo, fuente, registros, desactivar_faltantes=True, esta
         objeto.save()
         resumen["actualizados" if cambios else "sin_cambios"] += 1
     if desactivar_faltantes:
-        faltantes = [o for clave, o in existentes.items() if clave not in vistos]
-        for objeto in faltantes:
-            objeto.estado_verificacion = EstadoVerificacion.DESACTUALIZADO
-            if hasattr(objeto, "activo"):
-                objeto.activo = False
-            objeto.save()
+        faltantes = [pk for clave, pk in existentes.items() if clave not in vistos]
+        campos = {"estado_verificacion": EstadoVerificacion.DESACTUALIZADO}
+        if _tiene_campo(modelo, "activo"):
+            campos["activo"] = False
+        modelo.objects.filter(pk__in=faltantes).update(**campos)
         resumen["desactualizados"] = len(faltantes)
     return resumen
 
 
 class Importador:
-    """Subclases implementan obtener() -> (contenido_para_hash, registros) y escribir(fuente, registros)."""
+    """Subclases implementan:
+    - obtener(fuente) -> (_, registros): registros puede ser un generador (se recomienda para fuentes grandes).
+    - escribir(fuente, registros): recibe un iterable que se lee desde disco.
+    - validar(total): opcional, para rechazar la importación antes de escribir.
+    """
 
     clave = None
     minimo_registros = 1
@@ -158,6 +165,10 @@ class Importador:
     def obtener(self, fuente):
         raise NotImplementedError
 
+    def validar(self, total):
+        if total < self.minimo_registros:
+            raise ErrorImportacion(f"La fuente entregó {total} registros (mínimo esperado {self.minimo_registros}).")
+
     def escribir(self, fuente, registros):
         raise NotImplementedError
 
@@ -167,31 +178,39 @@ class Importador:
         fuente.estado_importacion = FuenteGeografica.EstadoImportacion.EN_CURSO
         fuente.save(update_fields=["estado_importacion"])
         try:
-            contenido, registros = self.obtener(fuente)
-            huella = hash_contenido(contenido)
-            fuente.fecha_descarga = timezone.now()
-            if huella == fuente.hash_archivo and not forzar:
-                fuente.estado_importacion = FuenteGeografica.EstadoImportacion.SIN_CAMBIOS
-                fuente.ultima_sincronizacion = timezone.now()
-                fuente.ultimo_error = ""
-                fuente.save()
-                return {"fuente": fuente.clave, "estado": "sin_cambios", "registros": fuente.cantidad_registros}
-            if len(registros) < self.minimo_registros:
-                raise ErrorImportacion(f"La fuente entregó {len(registros)} registros (mínimo esperado {self.minimo_registros}).")
-            with transaction.atomic():
-                resumen = self.escribir(fuente, registros)
-                fuente.hash_archivo = huella
-                fuente.cantidad_registros = len(registros)
-                fuente.estado_importacion = FuenteGeografica.EstadoImportacion.OK
-                fuente.ultima_sincronizacion = timezone.now()
-                fuente.ultimo_error = ""
-                fuente.save()
-                CambioGeografico.objects.create(
-                    modelo="FuenteGeografica", objeto_id=fuente.id, accion=CambioGeografico.Accion.IMPORTACION,
-                    despues={"registros": len(registros), **resumen}, usuario=usuario,
-                    detalle=f"Importación de {fuente.nombre}",
-                )
-            return {"fuente": fuente.clave, "estado": "ok", "registros": len(registros), **resumen}
+            # 1) Descarga y normalización completas a un archivo temporal: nada se escribe todavía.
+            with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as temporal:
+                huella, total = hashlib.sha256(), 0
+                _, registros = self.obtener(fuente)
+                for registro in registros:
+                    linea = json.dumps(registro, ensure_ascii=False, sort_keys=True, default=str)
+                    huella.update(linea.encode())
+                    temporal.write(linea + "\n")
+                    total += 1
+                self.validar(total)
+                huella = huella.hexdigest()
+                fuente.fecha_descarga = timezone.now()
+                if huella == fuente.hash_archivo and not forzar:
+                    fuente.estado_importacion = FuenteGeografica.EstadoImportacion.SIN_CAMBIOS
+                    fuente.ultima_sincronizacion = timezone.now()
+                    fuente.ultimo_error = ""
+                    fuente.save()
+                    return {"fuente": fuente.clave, "estado": "sin_cambios", "registros": fuente.cantidad_registros}
+                # 2) Escritura transaccional leyendo desde disco, de a un registro.
+                temporal.seek(0)
+                with transaction.atomic():
+                    resumen = self.escribir(fuente, (json.loads(linea) for linea in temporal))
+                    fuente.hash_archivo = huella
+                    fuente.cantidad_registros = total
+                    fuente.estado_importacion = FuenteGeografica.EstadoImportacion.OK
+                    fuente.ultima_sincronizacion = timezone.now()
+                    fuente.ultimo_error = ""
+                    fuente.save()
+                    CambioGeografico.objects.create(
+                        modelo="FuenteGeografica", objeto_id=fuente.id, accion=CambioGeografico.Accion.IMPORTACION,
+                        despues={"registros": total, **resumen}, usuario=usuario, detalle=f"Importación de {fuente.nombre}",
+                    )
+            return {"fuente": fuente.clave, "estado": "ok", "registros": total, **resumen}
         except Exception as error:
             logger.exception("Importación fallida de %s", self.clave)
             FuenteGeografica.objects.filter(pk=fuente.pk).update(

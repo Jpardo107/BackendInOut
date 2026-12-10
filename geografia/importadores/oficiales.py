@@ -9,27 +9,35 @@ from ..geo import coordenadas_validas, normalizar, preparar_poligono, titulo
 from ..models import AreaAdministrativa, CuadrantePolicial, ServicioEmergencia
 from .base import ErrorImportacion, Importador, aplicar_registros, descargar, descargar_json, leer_zip
 
-LOTE_POLIGONOS = 50
+LOTE_POLIGONOS = 10
 LOTE_PUNTOS = 500
 
 
 def consultar_capa_arcgis(url_capa, campos="*", lote=LOTE_PUNTOS, where="1=1", extra=None):
-    """Descarga todos los elementos de una capa ArcGIS REST en GeoJSON WGS84, por lotes de OBJECTID."""
+    """Recorre todos los elementos de una capa ArcGIS REST (GeoJSON WGS84) por lotes de OBJECTID.
+
+    Es un generador: cada lote se libera antes de pedir el siguiente. Al final verifica que llegaron todos.
+    """
     ids = descargar_json(f"{url_capa}/query", params={"where": where, "returnIdsOnly": "true", "f": "json"})
     object_ids = sorted(ids.get("objectIds") or [])
     if not object_ids:
         raise ErrorImportacion("La capa no devolvió identificadores")
-    features = []
+    recibidos = 0
     for inicio in range(0, len(object_ids), lote):
         bloque = object_ids[inicio:inicio + lote]
         datos = descargar_json(f"{url_capa}/query", data={
             "objectIds": ",".join(map(str, bloque)), "outFields": campos, "returnGeometry": "true",
             "outSR": "4326", "f": "geojson", **(extra or {}),
         })
-        features.extend(datos.get("features") or [])
-    if len(features) != len(object_ids):
-        raise ErrorImportacion(f"Se esperaban {len(object_ids)} elementos y llegaron {len(features)}")
-    return sorted(features, key=lambda f: f["properties"].get("OBJECTID") or 0)
+        features = datos.pop("features", None) or []
+        del datos
+        recibidos += len(features)
+        # Se entrega y suelta cada elemento: un cuadrante rural puede pesar 15 MB.
+        features.reverse()
+        while features:
+            yield features.pop()
+    if recibidos != len(object_ids):
+        raise ErrorImportacion(f"Se esperaban {len(object_ids)} elementos y llegaron {recibidos}")
 
 
 def _texto(valor):
@@ -58,9 +66,14 @@ class CuadrantesCarabineros(Importador):
     minimo_registros = 100
 
     def obtener(self, fuente):
-        features = consultar_capa_arcgis(self.url, lote=LOTE_POLIGONOS)
-        registros, errores, claves = [], [], set()
-        for f in features:
+        self.errores, self.leidos = [], 0
+        return None, self._registros()
+
+    def _registros(self):
+        errores, claves = self.errores, set()
+        # maxAllowableOffset ~1 m: quita vértices redundantes (despreciable frente a la tolerancia de límites de 15 m).
+        for f in consultar_capa_arcgis(self.url, lote=LOTE_POLIGONOS, extra={"maxAllowableOffset": "0.00001"}):
+            self.leidos += 1
             p = f["properties"]
             clave = str(p.get("CUA_CODIGO") or f"OBJ-{p.get('OBJECTID')}")
             if clave in claves:
@@ -68,12 +81,13 @@ class CuadrantesCarabineros(Importador):
                 clave = f"{clave}-{p.get('OBJECTID')}"
             claves.add(clave)
             try:
-                geometria, simple, (minx, miny, maxx, maxy), (clat, clon) = preparar_poligono(f["geometry"])
+                geometria, simple, (minx, miny, maxx, maxy), (clat, clon) = preparar_poligono(f.pop("geometry"))
             except (ValueError, TypeError, KeyError) as error:
                 errores.append(f"{p.get('OBJECTID')}: {error}")
                 continue
+            del f
             region_codigo = _region_por_codigo(p.get("COM_CODIGO"))
-            registros.append({
+            yield {
                 "clave_externa": clave,
                 "codigo_oficial": _texto(p.get("CUA_CODIGO")),
                 "numero": _texto(p.get("NUM_CUAD")),
@@ -95,11 +109,12 @@ class CuadrantesCarabineros(Importador):
                 "min_lon": minx, "min_lat": miny, "max_lon": maxx, "max_lat": maxy,
                 "centro_lat": clat, "centro_lon": clon,
                 "atributos_originales": p,
-            })
-        if errores and len(errores) > len(features) * 0.05:
-            raise ErrorImportacion(f"Demasiadas geometrías inválidas ({len(errores)}): {errores[:5]}")
-        self.errores = errores
-        return features, registros
+            }
+
+    def validar(self, total):
+        super().validar(total)
+        if len(self.errores) > self.leidos * 0.05:
+            raise ErrorImportacion(f"Demasiadas geometrías inválidas ({len(self.errores)}): {self.errores[:5]}")
 
     def escribir(self, fuente, registros):
         return aplicar_registros(CuadrantePolicial, fuente, registros)
@@ -122,16 +137,17 @@ class CuartelesCarabineros(Importador):
     minimo_registros = 100
 
     def obtener(self, fuente):
-        features = consultar_capa_arcgis(self.url)
-        registros = []
-        for f in features:
+        return None, self._registros()
+
+    def _registros(self):
+        for f in consultar_capa_arcgis(self.url):
             p = f["properties"]
             lon, lat = (f.get("geometry") or {}).get("coordinates", [None, None])[:2]
             if not coordenadas_validas(lat, lon):
                 continue
             tipo = normalizar(p.get("TIPO_DE_UN"))
             region_codigo = _region_por_codigo(p.get("RG")) or _region_por_nombre(p.get("NOMBRE_REG"))
-            registros.append({
+            yield {
                 # UNID_ENCRI se repite entre cuarteles de una misma unidad: la clave combina nombre, tipo y posición.
                 "clave_externa": hashlib.sha1(
                     f"{p.get('UNI_COD')}|{p.get('NOMBRE_UNI')}|{tipo}|{round(lat, 5)}|{round(lon, 5)}".encode()).hexdigest()[:24],
@@ -147,8 +163,7 @@ class CuartelesCarabineros(Importador):
                 "telefono_emergencia": NUMERO_EMERGENCIA_POR_CATEGORIA["carabineros"],
                 "codigo_institucional": _texto(p.get("UNI_COD")),
                 "atributos_originales": p,
-            })
-        return [f["properties"] for f in features], registros
+            }
 
     def escribir(self, fuente, registros):
         return aplicar_registros(ServicioEmergencia, fuente, registros)
@@ -159,15 +174,16 @@ class UnidadesPDI(Importador):
     minimo_registros = 50
 
     def obtener(self, fuente):
-        features = consultar_capa_arcgis(self.url)
-        registros = []
-        for f in features:
+        return None, self._registros()
+
+    def _registros(self):
+        for f in consultar_capa_arcgis(self.url):
             p = f["properties"]
             lon, lat = (f.get("geometry") or {}).get("coordinates", [None, None])[:2]
             if not coordenadas_validas(lat, lon):
                 continue
             region_codigo = _region_por_nombre(p.get("REGION"))
-            registros.append({
+            yield {
                 "clave_externa": str(p.get("OBJECTID")),
                 "nombre": titulo(_texto(p.get("NOM_UNID"))),
                 "institucion": "Policía de Investigaciones de Chile",
@@ -181,8 +197,7 @@ class UnidadesPDI(Importador):
                 "telefono_emergencia": NUMERO_EMERGENCIA_POR_CATEGORIA["pdi"],
                 "estado_operativo": titulo(_texto(p.get("CATEGORIA"))),
                 "atributos_originales": p,
-            })
-        return [f["properties"] for f in features], registros
+            }
 
     def escribir(self, fuente, registros):
         return aplicar_registros(ServicioEmergencia, fuente, registros)
@@ -194,24 +209,24 @@ class _AreasDPA(Importador):
     tipo = None
 
     def obtener(self, fuente):
+        return None, self._registros()
+
+    def _registros(self):
         # Los polígonos completos pesan ~2 MB por región y el servidor los rechaza en lote:
-        # se piden generalizados a ~10 m (suficiente para visualizar y asignar comunas).
-        features = consultar_capa_arcgis(self.url, lote=self.lote, extra={"maxAllowableOffset": "0.0001", "geometryPrecision": "6"})
-        registros = []
-        for f in features:
+        # se piden generalizados (regiones ~100 m: solo se dibujan; comunas ~30 m: asignan la comuna por ubicación).
+        for f in consultar_capa_arcgis(self.url, lote=self.lote, extra={"maxAllowableOffset": self.generalizacion, "geometryPrecision": "5"}):
             p = f["properties"]
-            geometria, simple, (minx, miny, maxx, maxy), _ = preparar_poligono(f["geometry"])
+            geometria, simple, (minx, miny, maxx, maxy), _ = preparar_poligono(f.pop("geometry"))
             codigo = str(p.get("CUT_COM") if self.tipo == "comuna" else p.get("CUT_REG")).zfill(5 if self.tipo == "comuna" else 2)
             region_codigo = str(p.get("CUT_REG")).zfill(2)
-            registros.append({
+            yield {
                 "tipo": self.tipo, "codigo": codigo,
                 "nombre": titulo(_texto(p.get("COMUNA") if self.tipo == "comuna" else p.get("REGION"))),
                 "region_codigo": region_codigo, "region_nombre": REGIONES.get(region_codigo, titulo(_texto(p.get("REGION")))),
                 "geometria": geometria, "geometria_simplificada": simple,
                 "min_lon": minx, "min_lat": miny, "max_lon": maxx, "max_lat": maxy,
                 "atributos_originales": p,
-            })
-        return [f["properties"] for f in features], registros
+            }
 
     def escribir(self, fuente, registros):
         resumen = {"creados": 0, "actualizados": 0}
@@ -226,14 +241,16 @@ class _AreasDPA(Importador):
 class RegionesDPA(_AreasDPA):
     clave = "dpa-regiones"
     tipo = "region"
-    lote = 2
+    lote = 1
+    generalizacion = "0.001"
     minimo_registros = 16
 
 
 class ComunasDPA(_AreasDPA):
     clave = "dpa-comunas"
     tipo = "comuna"
-    lote = 15
+    lote = 5
+    generalizacion = "0.0003"
     minimo_registros = 300
 
 

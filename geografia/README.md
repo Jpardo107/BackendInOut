@@ -123,11 +123,18 @@ longitud, telefono, horario, sitio_web, codigo, atencion_urgencia`.
 
 ## Despliegue en Render
 
-1. `pip install -r requirements.txt` (agrega `shapely`, `pyproj` (3.7.2: Render usa Python 3.11) y `pyshp`, con wheels sin dependencias de sistema).
+1. `pip install -r requirements.txt` (agrega `shapely`, `pyproj` 3.7.2 —Render usa Python 3.11— y `pyshp`, con wheels sin dependencias de sistema).
 2. `python manage.py migrate`.
-3. Primera carga desde la Shell de Render: `python manage.py geo_importar --todas`.
-4. Cron Job mensual (por ejemplo `0 9 1 * *`): `python manage.py geo_sincronizar`, con las mismas variables de entorno que el Web Service.
-5. Cuando MINSAL publique un archivo nuevo, actualizar la URL de `minsal-establecimientos` (`PATCH sources/{id}/` o admin de Django).
+3. **No ejecutar las importaciones en la Shell del Web Service.** Comparten los 512 MB del plan Starter con el
+   servidor web, y una importación llega a 600–800 MB: los cuadrantes rurales de Magallanes tienen más de 300 mil
+   vértices. Usar un **Cron Job** aparte:
+   - Command: `python manage.py geo_sincronizar`
+   - Schedule: `0 9 1 * *` (mensual)
+   - Plan: Standard (2 GB) o superior. Mismo repositorio, build y variables de entorno que el Web Service.
+   - Para la primera carga: botón **Trigger Run**. Ninguna fuente está sincronizada todavía, así que importa todas (unos 10 minutos).
+4. Cuando MINSAL publique un archivo nuevo, actualizar la URL de `minsal-establecimientos` (`PATCH sources/{id}/` o admin de Django).
+
+Memoria medida por fuente (pico): cuadrantes ~630 MB, regiones ~600 MB, comunas ~510 MB, MINSAL ~290 MB, Bomberos y PDI ~240 MB.
 
 ## Pruebas
 

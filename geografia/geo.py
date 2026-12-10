@@ -4,11 +4,15 @@ import math
 import re
 import unicodedata
 
-from shapely.geometry import Point, mapping, shape
+import shapely
+from shapely.geometry import Point, shape
 from shapely.validation import make_valid
 
 # ~20 m: suficiente para dibujar, los cálculos usan la geometría original.
 TOLERANCIA_SIMPLIFICACION = 0.0002
+# Sobre este tamaño, make_valid usa cientos de MB (un cuadrante rural de Natales: 800 MB); buffer(0) repara
+# la geometría con una fracción de la memoria.
+MAX_VERTICES_MAKE_VALID = 50_000
 # ~15 m alrededor del punto para detectar ubicaciones en el límite entre dos cuadrantes.
 TOLERANCIA_LIMITE = 0.00015
 
@@ -19,7 +23,7 @@ def preparar_poligono(geojson):
     if geom.is_empty:
         raise ValueError("Geometría vacía")
     if not geom.is_valid:
-        geom = make_valid(geom)
+        geom = make_valid(geom) if shapely.get_num_coordinates(geom) <= MAX_VERTICES_MAKE_VALID else geom.buffer(0)
     if geom.geom_type == "GeometryCollection":
         poligonos = [g for g in geom.geoms if g.geom_type in ("Polygon", "MultiPolygon")]
         if not poligonos:
@@ -30,12 +34,12 @@ def preparar_poligono(geojson):
         raise ValueError(f"Se esperaba un polígono y llegó {geom.geom_type}")
     simple = geom.simplify(TOLERANCIA_SIMPLIFICACION, preserve_topology=True)
     centro = geom.representative_point()
-    return _json(mapping(geom)), _json(mapping(simple)), geom.bounds, (centro.y, centro.x)
+    return _json(geom), _json(simple), geom.bounds, (centro.y, centro.x)
 
 
-def _json(geometria):
-    """Tuplas -> listas, igual que lo devuelve la base, para comparar sin falsos cambios."""
-    return json.loads(json.dumps(geometria))
+def _json(geom):
+    """GeoJSON con listas (igual que lo devuelve la base) en una sola conversión, sin copias intermedias."""
+    return json.loads(shapely.to_geojson(geom))
 
 
 def coordenadas_validas(lat, lon):
