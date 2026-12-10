@@ -123,7 +123,7 @@ longitud, telefono, horario, sitio_web, codigo, atencion_urgencia`.
 
 ## Despliegue en Render
 
-1. `pip install -r requirements.txt` (agrega `shapely`, `pyproj` y `pyshp`, con wheels sin dependencias de sistema).
+1. `pip install -r requirements.txt` (agrega `shapely`, `pyproj` (3.7.2: Render usa Python 3.11) y `pyshp`, con wheels sin dependencias de sistema).
 2. `python manage.py migrate`.
 3. Primera carga desde la Shell de Render: `python manage.py geo_importar --todas`.
 4. Cron Job mensual (por ejemplo `0 9 1 * *`): `python manage.py geo_sincronizar`, con las mismas variables de entorno que el Web Service.
