@@ -213,10 +213,11 @@ class _AreasDPA(Importador):
 
     def _registros(self):
         # Los polígonos completos pesan ~2 MB por región y el servidor los rechaza en lote:
-        # se piden generalizados (regiones ~100 m: solo se dibujan; comunas ~30 m: asignan la comuna por ubicación).
+        # se piden generalizados (regiones ~300 m: solo se dibujan; comunas ~50 m: asignan la comuna por ubicación).
         for f in consultar_capa_arcgis(self.url, lote=self.lote, extra={"maxAllowableOffset": self.generalizacion, "geometryPrecision": "5"}):
             p = f["properties"]
-            geometria, simple, (minx, miny, maxx, maxy), _ = preparar_poligono(f.pop("geometry"))
+            geometria, simple, (minx, miny, maxx, maxy), _ = preparar_poligono(
+                f.pop("geometry"), tolerancia_calculo=float(self.generalizacion), descartar_islotes=True)
             codigo = str(p.get("CUT_COM") if self.tipo == "comuna" else p.get("CUT_REG")).zfill(5 if self.tipo == "comuna" else 2)
             region_codigo = str(p.get("CUT_REG")).zfill(2)
             yield {
@@ -243,7 +244,7 @@ class RegionesDPA(_AreasDPA):
     clave = "dpa-regiones"
     tipo = "region"
     lote = 1
-    generalizacion = "0.001"
+    generalizacion = "0.003"
     minimo_registros = 16
 
 
@@ -251,7 +252,7 @@ class ComunasDPA(_AreasDPA):
     clave = "dpa-comunas"
     tipo = "comuna"
     lote = 5
-    generalizacion = "0.0003"
+    generalizacion = "0.0005"
     minimo_registros = 300
 
 

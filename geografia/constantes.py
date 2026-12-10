@@ -105,7 +105,7 @@ FUENTES = {
         "url": f"{MINVU}/DPA/MapServer/1",
         "tipo": "arcgis",
         "licencia": "Datos públicos MINVU",
-        "observaciones": "Geometría generalizada a ~100 m al descargar (solo visualización).",
+        "observaciones": "Geometría generalizada a ~300 m (solo visualización).",
     },
     "dpa-comunas": {
         "nombre": "División político-administrativa · Comunas",
@@ -113,7 +113,7 @@ FUENTES = {
         "url": f"{MINVU}/DPA/MapServer/5",
         "tipo": "arcgis",
         "licencia": "Datos públicos MINVU",
-        "observaciones": "Geometría generalizada a ~30 m al descargar.",
+        "observaciones": "Geometría generalizada a ~50 m (asignación de comuna por ubicación).",
     },
     "osm-complementaria": {
         "nombre": "OpenStreetMap (Overpass API) · complementaria",

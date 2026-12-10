@@ -17,8 +17,42 @@ MAX_VERTICES_MAKE_VALID = 50_000
 TOLERANCIA_LIMITE = 0.00015
 
 
-def preparar_poligono(geojson):
-    """Valida y repara la geometría. Devuelve (geometria, simplificada, bounds, centro) o lanza ValueError."""
+# Topes de vértices por fila: un polígono de costa de fiordos (Magallanes) superaba los 10 MB y la base de
+# producción cortó la conexión al recibirlo. Con estos topes ninguna fila pasa de ~1 MB.
+MAX_VERTICES_CALCULO = 25_000
+MAX_VERTICES_DIBUJO = 4_000
+
+
+def simplificar_hasta(geom, tolerancia, max_vertices, descartar_islotes=False):
+    """Simplifica con tolerancia creciente (máx. 10 intentos) hasta quedar bajo max_vertices.
+
+    Un archipiélago no baja de 4 vértices por isla sin cambiar la topología: si descartar_islotes, se
+    conservan las partes más grandes hasta caber (solo para dibujar; el cálculo conserva todas).
+    """
+    resultado = geom.simplify(tolerancia, preserve_topology=True) if tolerancia else geom
+    for _ in range(10):
+        if shapely.get_num_coordinates(resultado) <= max_vertices:
+            return resultado
+        tolerancia = (tolerancia or 0.00001) * 2
+        resultado = geom.simplify(tolerancia, preserve_topology=True)
+    if descartar_islotes and resultado.geom_type == "MultiPolygon":
+        partes, total = [], 0
+        for parte in sorted(resultado.geoms, key=lambda g: g.area, reverse=True):
+            vertices = shapely.get_num_coordinates(parte)
+            if partes and total + vertices > max_vertices:
+                break
+            partes.append(parte)
+            total += vertices
+        resultado = shapely.MultiPolygon(partes)
+    return resultado
+
+
+def preparar_poligono(geojson, tolerancia_calculo=0.00002, descartar_islotes=False):
+    """Valida y repara la geometría. Devuelve (geometria, simplificada, bounds, centro) o lanza ValueError.
+
+    La geometría de cálculo se generaliza a ~2 m (y más solo si excede MAX_VERTICES_CALCULO, lo que ocurre en
+    costas de fiordos), muy por debajo de la tolerancia de 15 m usada para detectar límites.
+    """
     geom = shape(geojson)
     if geom.is_empty:
         raise ValueError("Geometría vacía")
@@ -32,7 +66,8 @@ def preparar_poligono(geojson):
         geom = unary_union(poligonos)
     if geom.geom_type not in ("Polygon", "MultiPolygon"):
         raise ValueError(f"Se esperaba un polígono y llegó {geom.geom_type}")
-    simple = geom.simplify(TOLERANCIA_SIMPLIFICACION, preserve_topology=True)
+    geom = simplificar_hasta(geom, tolerancia_calculo, MAX_VERTICES_CALCULO, descartar_islotes=descartar_islotes)
+    simple = simplificar_hasta(geom, TOLERANCIA_SIMPLIFICACION, MAX_VERTICES_DIBUJO, descartar_islotes=True)
     centro = geom.representative_point()
     return _json(geom), _json(simple), geom.bounds, (centro.y, centro.x)
 

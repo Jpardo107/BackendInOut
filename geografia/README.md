@@ -134,7 +134,12 @@ longitud, telefono, horario, sitio_web, codigo, atencion_urgencia`.
    - Para la primera carga: botón **Trigger Run**. Ninguna fuente está sincronizada todavía, así que importa todas (unos 10 minutos).
 4. Cuando MINSAL publique un archivo nuevo, actualizar la URL de `minsal-establecimientos` (`PATCH sources/{id}/` o admin de Django).
 
-Memoria medida por fuente (pico): cuadrantes ~630 MB, regiones ~600 MB, comunas ~510 MB, MINSAL ~290 MB, Bomberos y PDI ~240 MB.
+Memoria medida por fuente (pico): cuadrantes ~520 MB, regiones ~470 MB, comunas ~440 MB, MINSAL ~290 MB, Bomberos y PDI ~240 MB.
+
+**Tamaño de filas.** Ninguna geometría supera ~0,6 MB. Para cálculo se usan como máximo 25.000 vértices (generalización
+de ~2 m, mayor solo en costas de fiordos) y para dibujo 4.000. En regiones y comunas se descartan islotes menores cuando
+el archipiélago no cabe. Una fila de 11 MB (región de Magallanes completa) hizo que la base de producción cortara la
+conexión y se reiniciara.
 
 ## Pruebas
 
