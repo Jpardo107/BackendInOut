@@ -1,5 +1,6 @@
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 from rest_framework import serializers
+from .acceso import tiene_acceso_directivas
 from .models import PersonalEmpresa, Usuario
 from .services.rut import formatear_rut, normalizar_rut
 
@@ -18,6 +19,9 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
             'rut': self.user.rut,
             'email': self.user.email,
             'cargo': self.user.cargo.nombre if self.user.cargo else None,
+            'is_staff': self.user.is_staff,
+            'is_superuser': self.user.is_superuser,
+            'acceso_directivas': tiene_acceso_directivas(self.user),
         }
 
         return data

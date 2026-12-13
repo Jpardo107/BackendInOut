@@ -176,6 +176,9 @@ R2_SECRET_ACCESS_KEY = os.getenv("R2_SECRET_ACCESS_KEY")
 R2_BUCKET_NAME = os.getenv("R2_BUCKET_NAME")
 R2_ENDPOINT_URL = os.getenv("R2_ENDPOINT_URL")
 
+# Usuarios (username o RUT sin puntos ni guion) con acceso a Directivas y Georreferenciación.
+ACCESO_DIRECTIVAS = [v.strip() for v in os.getenv("ACCESO_DIRECTIVAS", "JaimeP,175119426").split(",") if v.strip()]
+
 # Georreferenciación: proveedores externos configurables (solo se consultan bajo pedido y con caché).
 GEO_USER_AGENT = os.getenv("GEO_USER_AGENT", "INOUT-backend/1.0 (contacto@inout.cl)")
 GEO_HTTP_TIMEOUT = int(os.getenv("GEO_HTTP_TIMEOUT", "60"))

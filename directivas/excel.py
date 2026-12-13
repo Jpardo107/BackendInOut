@@ -84,6 +84,8 @@ def importar(directiva, archivo):
             directiva.fecha_levantamiento = fecha
         if _texto(ws["B7"].value):
             directiva.supervisor_telefono = _texto(ws["B7"].value)
+        if "@" in _texto(ws["B8"].value):
+            directiva.supervisor_correo = _texto(ws["B8"].value)[:254]
         if _texto(ws["B9"].value):
             directiva.funciones = _texto(ws["B9"].value)
 
@@ -137,7 +139,7 @@ def exportar(directiva):
         ("Nombre completo de supervisor", f"{sup.nombres} {sup.apellidos}" if sup else ""),
         ("RUT", sup.rut if sup else ""),
         ("Teléfono", directiva.supervisor_telefono),
-        ("Correo", sup.email if sup else ""),
+        ("Correo", directiva.supervisor_correo or (sup.email if sup else "")),
         ("Funciones y responsabilidades", directiva.funciones or FUNCIONES_SUPERVISOR),
     ]
     for i, (label, valor) in enumerate(filas_resumen, start=3):

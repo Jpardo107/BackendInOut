@@ -5,7 +5,7 @@ import zipfile
 from unittest import mock
 
 import shapefile
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APITestCase
 
 from instalacion.models import Instalacion
@@ -153,6 +153,7 @@ class ImportacionTests(BaseGeo):
         self.assertEqual((c.region_codigo, c.comuna, c.vigencia), ("13", "Santiago", "2026"))
 
 
+@override_settings(ACCESO_DIRECTIVAS=["coord", "sup"])
 class ApiTests(APITestCase):
     def setUp(self):
         BaseGeo.setUp(self)
@@ -165,6 +166,12 @@ class ApiTests(APITestCase):
 
     def test_endpoints_requieren_sesion(self):
         self.assertEqual(self.client.get("/api/geography/quadrants/locate/?lat=-33.4&lon=-70.7").status_code, 401)
+
+    def test_solo_usuarios_autorizados(self):
+        otro = Usuario.objects.create_user("otro", "x", nombres="O", apellidos="T", rut="3-5", email="o@inout.cl", is_staff=True)
+        self.client.force_authenticate(otro)
+        self.assertEqual(self.client.get("/api/geography/installations/").status_code, 403)
+        self.assertEqual(self.client.get("/api/geography/config/").status_code, 403)
 
     def test_solo_admin_modifica(self):
         self.client.force_authenticate(self.sup)

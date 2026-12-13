@@ -13,6 +13,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from instalacion.models import Instalacion
+from user.acceso import AccesoDirectivas, tiene_acceso_directivas
 
 from . import reportes, servicios
 from .constantes import CENTRO_INICIAL, FUENTES, GRUPOS_SERVICIOS, NUMEROS_NACIONALES, RADIOS_KM, REGIONES
@@ -40,9 +41,17 @@ class EsAdminGeo(permissions.BasePermission):
     message = "Solo administradores autorizados pueden modificar la información geográfica."
 
     def has_permission(self, request, view):
+        if not tiene_acceso_directivas(request.user):
+            return False
         if request.method in permissions.SAFE_METHODS:
-            return bool(request.user and request.user.is_authenticated)
+            return True
         return es_admin_geo(request.user)
+
+
+class GeoView(APIView):
+    """Todo el módulo queda restringido a los usuarios de settings.ACCESO_DIRECTIVAS."""
+
+    permission_classes = [AccesoDirectivas]
 
 
 # ---------------------------------------------------------------- utilidades
@@ -117,7 +126,7 @@ def _subcategorias():
     return {k: sorted(v) for k, v in resultado.items()}
 
 
-class ConfigView(APIView):
+class ConfigView(GeoView):
     def get(self, request):
         return Response({
             "centro_inicial": CENTRO_INICIAL, "radios_km": RADIOS_KM, "regiones": REGIONES,
@@ -130,7 +139,7 @@ class ConfigView(APIView):
         })
 
 
-class AreasView(APIView):
+class AreasView(GeoView):
     """GET /areas/?tipo=region|comuna&region=13&geometria=1"""
 
     def get(self, request):
@@ -164,7 +173,7 @@ def _feature_cuadrante(c, completa=False):
     return {"type": "Feature", "id": c.id, "geometry": c.geometria if completa else c.geometria_simplificada, "properties": propiedades}
 
 
-class CuadrantesView(APIView):
+class CuadrantesView(GeoView):
     """Lista GeoJSON simplificada. Exige un filtro territorial para no cargar el país completo."""
 
     def get(self, request):
@@ -191,7 +200,7 @@ class CuadrantesView(APIView):
                          "features": [_feature_cuadrante(c) for c in pagina]})
 
 
-class CuadranteDetalleView(APIView):
+class CuadranteDetalleView(GeoView):
     permission_classes = [EsAdminGeo]
 
     def get(self, request, pk):
@@ -202,7 +211,7 @@ class CuadranteDetalleView(APIView):
         return Response(_feature_cuadrante(editar_registro(c, request.data, EDITABLES_CUADRANTE, request.user), completa=True))
 
 
-class UbicarCuadranteView(APIView):
+class UbicarCuadranteView(GeoView):
     def get(self, request):
         lat, lon = _latlon(request.query_params)
         return Response(servicios.ubicar_cuadrante(lat, lon))
@@ -239,7 +248,7 @@ def editar_registro(objeto, datos, editables, usuario):
     return objeto
 
 
-class ServiciosView(APIView):
+class ServiciosView(GeoView):
     permission_classes = [EsAdminGeo]
 
     def get(self, request):
@@ -297,7 +306,7 @@ class ServiciosView(APIView):
         return Response(servicios.serializar_servicio(s), status=status.HTTP_201_CREATED)
 
 
-class ServicioDetalleView(APIView):
+class ServicioDetalleView(GeoView):
     permission_classes = [EsAdminGeo]
 
     def get(self, request, pk):
@@ -311,7 +320,7 @@ class ServicioDetalleView(APIView):
         return Response(servicios.serializar_servicio(editar_registro(s, request.data, EDITABLES_SERVICIO, request.user)))
 
 
-class CercanosView(APIView):
+class CercanosView(GeoView):
     def get(self, request):
         lat, lon = _latlon(request.query_params)
         radio = _float(request.query_params, "radio", requerido=False) or 5
@@ -322,7 +331,7 @@ class CercanosView(APIView):
         return Response({"radio_km": radio, "grupos": servicios.servicios_cercanos(lat, lon, radio, por_grupo, grupos.split(",") if grupos else None)})
 
 
-class DuplicadosView(APIView):
+class DuplicadosView(GeoView):
     """Pares de servicios de la misma categoría a menos de 60 m con nombres parecidos."""
 
     def get(self, request):
@@ -341,7 +350,7 @@ class DuplicadosView(APIView):
 
 # ---------------------------------------------------------------- proveedores externos
 
-class GeocodificarView(APIView):
+class GeocodificarView(GeoView):
     def get(self, request):
         q = request.query_params.get("q", "")
         partes = q.replace(" ", "").split(",")
@@ -361,7 +370,7 @@ class GeocodificarView(APIView):
             return Response({"detail": f"Proveedor de geocodificación no disponible: {error}"}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
 
 
-class RutaView(APIView):
+class RutaView(GeoView):
     def get(self, request):
         p = request.query_params
         try:
@@ -386,7 +395,7 @@ def _fuente_dict(f):
             "importable": f.clave in IMPORTADORES or f.clave == "osm-complementaria"}
 
 
-class FuentesView(APIView):
+class FuentesView(GeoView):
     permission_classes = [EsAdminGeo]
 
     def get(self, request):
@@ -416,7 +425,7 @@ def _perfil(instalacion_id):
     return perfil
 
 
-class InstalacionesView(APIView):
+class InstalacionesView(GeoView):
     def get(self, request):
         perfiles = {p.instalacion_id: p for p in PerfilEmergenciaInstalacion.objects.select_related("cuadrante")}
         resultado = []
@@ -431,12 +440,12 @@ class InstalacionesView(APIView):
         return Response(resultado)
 
 
-class InstalacionDetalleView(APIView):
+class InstalacionDetalleView(GeoView):
     def get(self, request, pk):
         return Response(servicios.ficha(_perfil(pk)))
 
 
-class AnalizarInstalacionView(APIView):
+class AnalizarInstalacionView(GeoView):
     permission_classes = [EsAdminGeo]
 
     def post(self, request, pk):
@@ -456,7 +465,7 @@ class AnalizarInstalacionView(APIView):
         return Response({**servicios.ficha(perfil), "ubicacion": resultado["ubicacion"], "grupos": resultado["grupos"]})
 
 
-class RutasInstalacionView(APIView):
+class RutasInstalacionView(GeoView):
     """Calcula bajo demanda la ruta vehicular a los servicios indicados y la guarda en la ficha."""
 
     permission_classes = [EsAdminGeo]
@@ -483,7 +492,7 @@ class RutasInstalacionView(APIView):
         return Response({"rutas": rutas, "errores": errores, "ficha": servicios.ficha(perfil)})
 
 
-class ValidarInstalacionView(APIView):
+class ValidarInstalacionView(GeoView):
     permission_classes = [EsAdminGeo]
 
     @transaction.atomic
@@ -531,7 +540,7 @@ class ValidarInstalacionView(APIView):
         return Response(servicios.ficha(perfil))
 
 
-class AplicarDirectivaView(APIView):
+class AplicarDirectivaView(GeoView):
     """Copia la ficha validada a la Directiva de Funcionamiento (bloques 1 y 5) como datos sugeridos."""
 
     permission_classes = [EsAdminGeo]
@@ -583,7 +592,7 @@ def titulo_unidad(texto):
 
 # ---------------------------------------------------------------- informes
 
-class GenerarInformeView(APIView):
+class GenerarInformeView(GeoView):
     def post(self, request):
         formato = request.data.get("formato", "pdf")
         if formato not in reportes.FORMATOS:
@@ -602,7 +611,7 @@ class GenerarInformeView(APIView):
 
 # ---------------------------------------------------------------- administración
 
-class ImportarView(APIView):
+class ImportarView(GeoView):
     permission_classes = [EsAdminGeo]
     parser_classes = [JSONParser, MultiPartParser, FormParser]
 
@@ -638,14 +647,14 @@ class ImportarView(APIView):
             return Response({"detail": str(error)}, status=status.HTTP_502_BAD_GATEWAY)
 
 
-class SincronizarView(APIView):
+class SincronizarView(GeoView):
     permission_classes = [EsAdminGeo]
 
     def post(self, request):
         return Response(sincronizar(request.data.get("fuentes"), forzar=bool(request.data.get("forzar")), usuario=request.user))
 
 
-class HistorialView(APIView):
+class HistorialView(GeoView):
     permission_classes = [EsAdminGeo]
 
     def get(self, request):
@@ -663,7 +672,7 @@ class HistorialView(APIView):
 MODELOS_RESTAURABLES = {"ServicioEmergencia": ServicioEmergencia, "CuadrantePolicial": CuadrantePolicial}
 
 
-class RestaurarView(APIView):
+class RestaurarView(GeoView):
     """Vuelve a los valores «antes» de una edición manual."""
 
     permission_classes = [EsAdminGeo]
@@ -683,7 +692,7 @@ class RestaurarView(APIView):
         return Response({"restaurado": True, "valores": cambio.antes})
 
 
-class PendientesView(APIView):
+class PendientesView(GeoView):
     """Registros pendientes de verificación o en conflicto, con conteos por categoría."""
 
     permission_classes = [EsAdminGeo]
@@ -702,7 +711,7 @@ class PendientesView(APIView):
         })
 
 
-class ResolverConflictoView(APIView):
+class ResolverConflictoView(GeoView):
     """aceptar_fuente=true aplica los valores de la fuente; false mantiene la corrección manual."""
 
     permission_classes = [EsAdminGeo]
@@ -729,7 +738,7 @@ class ResolverConflictoView(APIView):
         return Response({"ok": True})
 
 
-class ResumenView(APIView):
+class ResumenView(GeoView):
     """Conteos por región y categoría (para el panel de administración y el informe de importación)."""
 
     def get(self, request):

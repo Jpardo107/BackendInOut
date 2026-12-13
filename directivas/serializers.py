@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from .models import ActividadDirectiva, AvisoEnviado, Directiva, DirectivaGuardia, ReglaAlerta
+from .models import ActividadDirectiva, AvisoEnviado, Directiva, DirectivaGuardia, ProtocoloDirectiva, ReglaAlerta
 from .schema import CANALES, DESTINATARIOS, calcular_progreso, validar
 
 
@@ -13,10 +13,22 @@ class DirectivaGuardiaSerializer(serializers.ModelSerializer):
         read_only_fields = ("renovaciones", "actualizado_en")
 
 
+class ProtocoloSerializer(serializers.ModelSerializer):
+    subido_por_nombre = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ProtocoloDirectiva
+        fields = ("id", "nombre", "tamano", "subido_por_nombre", "creado_en")
+
+    def get_subido_por_nombre(self, obj):
+        return f"{obj.subido_por.nombres} {obj.subido_por.apellidos}".strip() if obj.subido_por else ""
+
+
 class DirectivaSerializer(serializers.ModelSerializer):
     instalacion_detalle = serializers.SerializerMethodField()
     supervisor_detalle = serializers.SerializerMethodField()
     guardias = DirectivaGuardiaSerializer(many=True, read_only=True)
+    protocolos = ProtocoloSerializer(many=True, read_only=True)
     progreso = serializers.SerializerMethodField()
     validacion = serializers.SerializerMethodField()
 
@@ -24,11 +36,12 @@ class DirectivaSerializer(serializers.ModelSerializer):
         model = Directiva
         fields = (
             "id", "instalacion", "instalacion_detalle", "datos", "supervisor", "supervisor_detalle",
-            "supervisor_telefono", "funciones", "fecha_levantamiento", "fecha_vencimiento",
-            "autorizacion_monitoreo_vencimiento", "copiados", "enviada_en", "renovaciones",
-            "guardias", "progreso", "validacion", "actualizado_en",
+            "supervisor_telefono", "supervisor_correo", "funciones", "fecha_levantamiento", "fecha_vencimiento",
+            "autorizacion_monitoreo_vencimiento", "copiados", "enviada_en", "renovaciones", "notas", "comentario",
+            "guardias", "protocolos", "progreso", "validacion", "actualizado_en",
         )
-        read_only_fields = ("instalacion", "copiados", "enviada_en", "renovaciones", "actualizado_en")
+        # Las notas se fusionan campo a campo en la vista (PATCH {"notas": {"general.calle": "texto"}}).
+        read_only_fields = ("instalacion", "copiados", "enviada_en", "renovaciones", "notas", "actualizado_en")
 
     def get_instalacion_detalle(self, obj):
         inst = obj.instalacion

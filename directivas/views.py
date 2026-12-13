@@ -12,18 +12,26 @@ from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from documentacion.services import r2_storage
 from instalacion.models import Instalacion
+from user.acceso import AccesoDirectivas
 
 from . import excel
 from .alertas import alertas_activas, hoy
-from .models import ActividadDirectiva, AvisoEnviado, Directiva, DirectivaGuardia, ReglaAlerta
+from .geo_sync import sincronizar_seguro
+from .models import ActividadDirectiva, AvisoEnviado, Directiva, DirectivaGuardia, ProtocoloDirectiva, ReglaAlerta, protocolo_upload_key
 from .schema import BLOQUES, BLOQUES_POR_KEY, DOCUMENTOS, FUNCIONES_SUPERVISOR, calcular_progreso, schema_publico
 from .serializers import (
-    ActividadSerializer, AvisoEnviadoSerializer, DirectivaGuardiaSerializer, DirectivaSerializer, ReglaAlertaSerializer,
+    ActividadSerializer, AvisoEnviadoSerializer, DirectivaGuardiaSerializer, DirectivaSerializer, ProtocoloSerializer,
+    ReglaAlertaSerializer,
 )
+from .territorio import autocompletar_territorio, regiones_y_comunas
 
 # Actualizaciones del mismo usuario sobre el mismo bloque se agrupan en una sola línea de actividad.
 VENTANA_ACTIVIDAD = timedelta(minutes=30)
+MAX_PROTOCOLO_MB = 20
+# Bloques cuyos datos alimentan el mapa de Georreferenciación.
+BLOQUES_MAPA = {"general", "externa"}
 
 
 def _nombre(usuario):
@@ -71,12 +79,27 @@ def _es_supervisor(usuario):
     return "supervisor" in str(getattr(getattr(usuario, "cargo", None), "nombre", "") or "").lower()
 
 
+def _vencida(directiva):
+    return bool(directiva and directiva.fecha_vencimiento and directiva.fecha_vencimiento < hoy())
+
+
 class DirectivaViewSet(mixins.RetrieveModelMixin, mixins.UpdateModelMixin, viewsets.GenericViewSet):
     """Ficha de directiva por instalación. El listado incluye las instalaciones aún sin ficha."""
 
-    queryset = Directiva.objects.select_related("instalacion", "supervisor").prefetch_related("guardias")
+    queryset = Directiva.objects.select_related("instalacion", "supervisor").prefetch_related("guardias", "protocolos")
     serializer_class = DirectivaSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [AccesoDirectivas]
+
+    def retrieve(self, request, *args, **kwargs):
+        directiva = self.get_object()
+        cambio = autocompletar_territorio(directiva)
+        if directiva.supervisor and not directiva.supervisor_correo and directiva.supervisor.email:
+            directiva.supervisor_correo = directiva.supervisor.email
+            directiva.save(update_fields=["supervisor_correo"])
+            cambio = True
+        if cambio:
+            directiva = self.get_queryset().get(pk=directiva.pk)
+        return Response(self.get_serializer(directiva).data)
 
     def list(self, request):
         directivas = {d.instalacion_id: d for d in self.get_queryset()}
@@ -91,11 +114,18 @@ class DirectivaViewSet(mixins.RetrieveModelMixin, mixins.UpdateModelMixin, views
                 "bloques": [{"key": b["key"], "numero": b["numero"], "titulo": b["titulo"], "completados": 0,
                              "total": 0, "avance": 0} for b in BLOQUES], "total": 0}
             sup = directiva.supervisor if directiva else None
+            general = (directiva.datos.get("general") or {}) if directiva else {}
             resultado.append({
                 "id": directiva.id if directiva else None,
                 "instalacion": {"id": inst.id, "nombre": inst.nombre, "direccion": inst.direccion,
                                 "comuna": inst.comuna, "zona": inst.zona},
+                "region": general.get("region", ""),
+                "comuna": general.get("comuna") or inst.comuna,
                 "supervisor": {"id": sup.id, "nombre": f"{sup.nombres} {sup.apellidos}".strip()} if sup else None,
+                "comentario": directiva.comentario if directiva else "",
+                "notas": len(directiva.notas or {}) if directiva else 0,
+                "protocolos": len(directiva.protocolos.all()) if directiva else 0,
+                "vencida": _vencida(directiva),
                 "progreso": progreso,
                 "estado": estado_directiva(directiva, progreso),
                 "faltantes": _faltantes(progreso) if directiva else "Sin datos cargados",
@@ -113,8 +143,10 @@ class DirectivaViewSet(mixins.RetrieveModelMixin, mixins.UpdateModelMixin, views
             instalacion=instalacion,
             defaults={"funciones": FUNCIONES_SUPERVISOR, "fecha_levantamiento": hoy(),
                       "supervisor": request.user if _es_supervisor(request.user) else None,
+                      "supervisor_correo": request.user.email if _es_supervisor(request.user) else "",
                       "actualizado_por": request.user},
         )
+        autocompletar_territorio(directiva)
         if creada:
             registrar_actividad(directiva, request.user, f"{_nombre(request.user)} inició la directiva de {instalacion.nombre}.")
         return Response(self.get_serializer(directiva).data, status=status.HTTP_201_CREATED if creada else status.HTTP_200_OK)
@@ -140,9 +172,24 @@ class DirectivaViewSet(mixins.RetrieveModelMixin, mixins.UpdateModelMixin, views
                     datos[key] = valor
                 bloques_tocados.append(key)
             extra["datos"] = datos
+        notas = self.request.data.get("notas")
+        if isinstance(notas, dict):
+            actuales = dict(directiva.notas or {})
+            for clave, texto in notas.items():
+                texto = str(texto or "").strip()
+                if texto:
+                    actuales[str(clave)[:120]] = texto[:2000]
+                else:
+                    actuales.pop(str(clave), None)
+            extra["notas"] = actuales
         if not directiva.supervisor_id and _es_supervisor(self.request.user):
             extra["supervisor"] = self.request.user
+        supervisor = extra.get("supervisor", serializer.validated_data.get("supervisor"))
+        if supervisor and supervisor.id != directiva.supervisor_id and "supervisor_correo" not in serializer.validated_data:
+            extra["supervisor_correo"] = supervisor.email or ""
         directiva = serializer.save(**extra)
+        if BLOQUES_MAPA & set(bloques_tocados):
+            sincronizar_seguro(directiva, self.request.user)
 
         despues = calcular_progreso(directiva.datos, directiva.guardias.all())
         nombre = _nombre(self.request.user)
@@ -196,6 +243,7 @@ class DirectivaViewSet(mixins.RetrieveModelMixin, mixins.UpdateModelMixin, views
         registrar_actividad(directiva, request.user,
                             f"{_nombre(request.user)} importó la planilla Excel de {directiva.instalacion.nombre}.")
         directiva.refresh_from_db()
+        sincronizar_seguro(directiva, request.user)
         return Response({"resumen": resumen, "directiva": self.get_serializer(directiva).data})
 
     @action(detail=True, methods=["get"])
@@ -209,10 +257,56 @@ class DirectivaViewSet(mixins.RetrieveModelMixin, mixins.UpdateModelMixin, views
         respuesta["Content-Disposition"] = f'attachment; filename="directiva-{nombre}.xlsx"'
         return respuesta
 
+    @action(detail=True, methods=["post"], url_path="protocolos", parser_classes=[MultiPartParser, FormParser])
+    def subir_protocolos(self, request, pk=None):
+        directiva = self.get_object()
+        archivos = request.FILES.getlist("archivos") or request.FILES.getlist("archivo")
+        if not archivos:
+            raise ValidationError({"detail": "Adjunta al menos un PDF."})
+        for archivo in archivos:
+            inicio = archivo.read(5)
+            archivo.seek(0)
+            if inicio != b"%PDF-":
+                raise ValidationError({"detail": f"{archivo.name} no es un PDF."})
+            if archivo.size > MAX_PROTOCOLO_MB * 1024 * 1024:
+                raise ValidationError({"detail": f"{archivo.name} supera los {MAX_PROTOCOLO_MB} MB."})
+        try:
+            r2_storage.validate_r2_settings()
+        except r2_storage.R2ConfigurationError as error:
+            raise ValidationError({"detail": str(error)})
+        creados = []
+        for archivo in archivos:
+            key = protocolo_upload_key(directiva.id, archivo.name)
+            archivo.content_type = "application/pdf"
+            r2_storage.upload_document(archivo, key)
+            creados.append(ProtocoloDirectiva.objects.create(
+                directiva=directiva, nombre=archivo.name[:200], storage_key=key, tamano=archivo.size, subido_por=request.user))
+        nombres = ", ".join(p.nombre for p in creados)
+        registrar_actividad(directiva, request.user,
+                            f"{_nombre(request.user)} subió protocolos a {directiva.instalacion.nombre}: {nombres}"[:300])
+        return Response(ProtocoloSerializer(directiva.protocolos.all(), many=True).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["get", "delete"], url_path=r"protocolos/(?P<protocolo_id>\d+)")
+    def protocolo(self, request, pk=None, protocolo_id=None):
+        directiva = self.get_object()
+        protocolo = get_object_or_404(ProtocoloDirectiva, pk=protocolo_id, directiva=directiva)
+        if request.method == "DELETE":
+            try:
+                r2_storage.delete_document(protocolo.storage_key)
+            except Exception:  # noqa: BLE001 - si el archivo ya no está en R2, igual se quita de la lista
+                pass
+            protocolo.delete()
+            registrar_actividad(directiva, request.user,
+                                f"{_nombre(request.user)} quitó el protocolo {protocolo.nombre} de {directiva.instalacion.nombre}."[:300])
+            return Response(status=status.HTTP_204_NO_CONTENT)
+        disposicion = "attachment" if request.query_params.get("descargar") else "inline"
+        url = r2_storage.generate_signed_url(protocolo.storage_key, expires=300, filename=protocolo.nombre, disposition=disposicion)
+        return Response({"url": url, "nombre": protocolo.nombre})
+
 
 class DirectivaGuardiaViewSet(viewsets.ModelViewSet):
     serializer_class = DirectivaGuardiaSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [AccesoDirectivas]
 
     def get_queryset(self):
         queryset = DirectivaGuardia.objects.select_related("directiva__instalacion")
@@ -236,11 +330,11 @@ class DirectivaGuardiaViewSet(viewsets.ModelViewSet):
 class ReglaAlertaViewSet(viewsets.ModelViewSet):
     queryset = ReglaAlerta.objects.all()
     serializer_class = ReglaAlertaSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [AccesoDirectivas]
 
 
 class SchemaView(APIView):
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [AccesoDirectivas]
 
     def get(self, request):
         return Response(schema_publico())
@@ -249,7 +343,7 @@ class SchemaView(APIView):
 class AlertasView(APIView):
     """GET: documentos que ya entraron en el plazo de aviso. POST: registra que se pidió la renovación."""
 
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [AccesoDirectivas]
 
     def get(self, request):
         directivas = Directiva.objects.filter(instalacion__activa=True)
@@ -282,7 +376,7 @@ class AlertasView(APIView):
 
 
 class ActividadView(APIView):
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [AccesoDirectivas]
 
     def get(self, request):
         queryset = ActividadDirectiva.objects.select_related("directiva__instalacion")
@@ -292,9 +386,36 @@ class ActividadView(APIView):
 
 
 class AvisosView(APIView):
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [AccesoDirectivas]
 
     def get(self, request):
         dias = int(request.query_params.get("dias") or 1)
         desde = timezone.now() - timedelta(days=dias)
         return Response(AvisoEnviadoSerializer(AvisoEnviado.objects.filter(enviado_en__gte=desde)[:50], many=True).data)
+
+
+class TerritorioView(APIView):
+    """Regiones y comunas (DPA) para los selectores del bloque 1."""
+
+    permission_classes = [AccesoDirectivas]
+
+    def get(self, request):
+        return Response(regiones_y_comunas())
+
+
+class ResumenView(APIView):
+    """Indicadores para el panel general del admin (cualquier usuario autenticado)."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        directivas = {d.instalacion_id: d for d in Directiva.objects.prefetch_related("guardias")}
+        estados = {"sin_iniciar": 0, "en_curso": 0, "lista": 0, "enviada": 0, "vencida": 0}
+        avance = []
+        for inst in Instalacion.objects.filter(activa=True).order_by("nombre"):
+            directiva = directivas.get(inst.id)
+            progreso = calcular_progreso(directiva.datos, directiva.guardias.all()) if directiva else {"total": 0}
+            estado = "vencida" if _vencida(directiva) else estado_directiva(directiva, progreso)
+            estados[estado] += 1
+            avance.append({"instalacion": inst.nombre, "avance": progreso["total"], "estado": estado})
+        return Response({"estados": estados, "avance": avance, "total": len(avance)})

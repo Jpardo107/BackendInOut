@@ -3,6 +3,9 @@ from io import BytesIO
 
 from django.core import mail
 from django.core.management import call_command
+from unittest import mock
+
+from django.test import override_settings
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
@@ -10,7 +13,10 @@ from instalacion.models import Instalacion
 from user.models import Cargo, Usuario
 
 from .excel import exportar
-from .models import AvisoEnviado, Directiva, DirectivaGuardia
+from geografia.models import FuenteGeografica, PerfilEmergenciaInstalacion, ServicioEmergencia
+from geografia.tests import crear_cuadrante
+
+from .models import AvisoEnviado, Directiva, DirectivaGuardia, ProtocoloDirectiva
 from .schema import calcular_progreso, rut_valido, validar
 
 
@@ -34,6 +40,7 @@ class SchemaTests(APITestCase):
         self.assertEqual(problemas, {"tel_principal"})
 
 
+@override_settings(ACCESO_DIRECTIVAS=["sup"])
 class DirectivaApiTests(APITestCase):
     def setUp(self):
         cargo = Cargo.objects.create(nombre="Supervisor")
@@ -108,3 +115,76 @@ class DirectivaApiTests(APITestCase):
         self.assertEqual(otra.datos["externa"]["salud"]["nombre"], "SAR")
         self.assertEqual(otra.datos["vulnerabilidades"], [{"vulnerabilidad": "Muro", "medida": "Ronda"}])
         self.assertEqual(otra.guardias.get().os10_vencimiento, date(2028, 10, 7))
+
+    def test_acceso_restringido(self):
+        otro = Usuario.objects.create_user("otro", "x", nombres="O", apellidos="T", rut="3-5", email="o@inout.cl", is_superuser=True)
+        self.client.force_authenticate(otro)
+        self.assertEqual(self.client.get("/api/directivas/fichas/").status_code, 403)
+        self.assertEqual(self.client.get("/api/directivas/schema/").status_code, 403)
+        # El resumen del panel general sí está disponible para cualquier usuario del admin.
+        resumen = self.client.get("/api/directivas/resumen/").json()
+        self.assertEqual(resumen["estados"]["sin_iniciar"], 1)
+        self.client.force_authenticate(self.user)
+        self.assertEqual(self.client.get("/api/userinfo/").json()["acceso_directivas"], True)
+
+    def test_acceso_por_rut(self):
+        with override_settings(ACCESO_DIRECTIVAS=["175119426"]):
+            jaime = Usuario.objects.create_user("JaimeP", "x", nombres="Jaime", apellidos="Pardo", rut="17.511.942-6",
+                                                email="j@inout.cl")
+            self.client.force_authenticate(jaime)
+            self.assertEqual(self.client.get("/api/directivas/fichas/").status_code, 200)
+
+    def test_notas_correo_y_territorio(self):
+        ficha = self.client.post("/api/directivas/fichas/", {"instalacion": self.inst.id}, format="json").json()
+        self.assertEqual(ficha["supervisor_correo"], "sup@inout.cl")
+        url = f"/api/directivas/fichas/{ficha['id']}/"
+        self.client.patch(url, {"notas": {"general.calle": "Confirmar con el cliente", "general.numero": "x"}}, format="json")
+        datos = self.client.patch(url, {"notas": {"general.numero": ""}, "comentario": "Cliente pide visita"}, format="json").json()
+        self.assertEqual(datos["notas"], {"general.calle": "Confirmar con el cliente"})
+        self.assertEqual(datos["comentario"], "Cliente pide visita")
+        fila = self.client.get("/api/directivas/fichas/").json()[0]
+        self.assertEqual((fila["notas"], fila["comentario"]), (1, "Cliente pide visita"))
+
+    def test_sincroniza_con_el_mapa(self):
+        fuente = FuenteGeografica.objects.create(clave="prueba", nombre="Prueba", institucion="P", tipo="manual")
+        c34 = crear_cuadrante(fuente, "34", "34", -70.74, -33.41)
+        bomberos = ServicioEmergencia.objects.create(fuente=fuente, clave_externa="b", nombre="21 Compañía Bomberos Renca",
+                                                     institucion="B", categoria="bomberos", latitud=-33.4, longitud=-70.72)
+        PerfilEmergenciaInstalacion.objects.create(instalacion=self.inst, latitud=-33.405, longitud=-70.735,
+                                                   servicios=[{"servicio": bomberos.id, "grupo": "bomberos", "incluir": True}])
+        ficha = self.client.post("/api/directivas/fichas/", {"instalacion": self.inst.id}, format="json").json()
+        self.client.patch(f"/api/directivas/fichas/{ficha['id']}/", {"datos": {
+            "general": {"cuadrante": "N° 34", "tel_cuadrante": "9 1234 5678"},
+            "externa": {"bomberos": {"nombre": "21ª Compañía Bomberos Renca", "telefono": "226412976"},
+                        "pdi": {"nombre": "BICRIM Renca", "telefono": "227080000"}},
+        }}, format="json")
+        c34.refresh_from_db()
+        bomberos.refresh_from_db()
+        perfil = PerfilEmergenciaInstalacion.objects.get(instalacion=self.inst)
+        self.assertEqual(c34.telefono, "912345678")
+        self.assertEqual(perfil.cuadrante, c34)
+        self.assertEqual(bomberos.telefono, "226412976")
+        self.assertEqual([c["nombre"] for c in perfil.contactos], ["BICRIM Renca"])
+
+        # Un cuadrante que la fuente oficial aún no publica queda como contacto de la ficha.
+        self.client.patch(f"/api/directivas/fichas/{ficha['id']}/", {"datos": {"general": {"cuadrante": "77"}}}, format="json")
+        perfil.refresh_from_db()
+        self.assertIn("Cuadrante 77", [c["etiqueta"] for c in perfil.contactos])
+
+    @mock.patch("directivas.views.r2_storage")
+    def test_protocolos_pdf(self, r2):
+        r2.generate_signed_url.return_value = "https://r2/firmada"
+        directiva = Directiva.objects.create(instalacion=self.inst)
+        url = f"/api/directivas/fichas/{directiva.id}/protocolos/"
+        malo = BytesIO(b"hola")
+        malo.name = "x.pdf"
+        self.assertEqual(self.client.post(url, {"archivos": [malo]}).status_code, 400)
+        pdf = BytesIO(b"%PDF-1.4 prueba")
+        pdf.name = "Protocolo emergencias.pdf"
+        respuesta = self.client.post(url, {"archivos": [pdf]})
+        self.assertEqual(respuesta.status_code, 201, respuesta.content)
+        protocolo = ProtocoloDirectiva.objects.get()
+        self.assertEqual(protocolo.nombre, "Protocolo emergencias.pdf")
+        self.assertEqual(self.client.get(f"{url}{protocolo.id}/").json()["url"], "https://r2/firmada")
+        self.assertEqual(self.client.delete(f"{url}{protocolo.id}/").status_code, 204)
+        self.assertFalse(ProtocoloDirectiva.objects.exists())

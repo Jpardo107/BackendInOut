@@ -16,6 +16,7 @@ class Directiva(models.Model):
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="directivas"
     )
     supervisor_telefono = models.CharField(max_length=30, blank=True)
+    supervisor_correo = models.EmailField(blank=True)
     funciones = models.TextField(blank=True)
     fecha_levantamiento = models.DateField(null=True, blank=True)
     fecha_vencimiento = models.DateField(null=True, blank=True, help_text="Vencimiento de la directiva aprobada")
@@ -24,6 +25,9 @@ class Directiva(models.Model):
     copiados = models.JSONField(default=list, blank=True)
     enviada_en = models.DateTimeField(null=True, blank=True)
     renovaciones = models.JSONField(default=dict, blank=True)
+    # Comentarios tipo Excel: {"general.calle": "texto", "guardia.12.rut": "texto"}.
+    notas = models.JSONField(default=dict, blank=True)
+    comentario = models.TextField(blank=True, help_text="Comentario general de la instalación")
     creado_en = models.DateTimeField(auto_now_add=True)
     actualizado_en = models.DateTimeField(auto_now=True)
     actualizado_por = models.ForeignKey(
@@ -35,6 +39,28 @@ class Directiva(models.Model):
 
     def __str__(self):
         return f"Directiva {self.instalacion}"
+
+
+def protocolo_upload_key(directiva_id, nombre):
+    import uuid
+    return f"directivas/directiva_{directiva_id}/protocolos/{uuid.uuid4().hex}.pdf"
+
+
+class ProtocoloDirectiva(models.Model):
+    """Protocolos en PDF que se adjuntan en el punto 8 del portal SPD."""
+
+    directiva = models.ForeignKey(Directiva, on_delete=models.CASCADE, related_name="protocolos")
+    nombre = models.CharField(max_length=200)
+    storage_key = models.CharField(max_length=300)
+    tamano = models.PositiveIntegerField(default=0)
+    subido_por = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    creado_en = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("creado_en", "id")
+
+    def __str__(self):
+        return self.nombre
 
 
 class DirectivaGuardia(models.Model):
