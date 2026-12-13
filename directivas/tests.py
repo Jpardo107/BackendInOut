@@ -142,8 +142,10 @@ class DirectivaApiTests(APITestCase):
         datos = self.client.patch(url, {"notas": {"general.numero": ""}, "comentario": "Cliente pide visita"}, format="json").json()
         self.assertEqual(datos["notas"], {"general.calle": "Confirmar con el cliente"})
         self.assertEqual(datos["comentario"], "Cliente pide visita")
+        self.client.patch(url, {"notas": {"bloque.lugar": "Falta medir el terreno"}}, format="json")
         fila = self.client.get("/api/directivas/fichas/").json()[0]
-        self.assertEqual((fila["notas"], fila["comentario"]), (1, "Cliente pide visita"))
+        self.assertEqual((fila["notas"], fila["comentario"]), (2, "Cliente pide visita"))
+        self.assertEqual(fila["notas_bloques"], {"lugar": "Falta medir el terreno"})
 
     def test_sincroniza_con_el_mapa(self):
         fuente = FuenteGeografica.objects.create(clave="prueba", nombre="Prueba", institucion="P", tipo="manual")

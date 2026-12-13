@@ -124,6 +124,9 @@ class DirectivaViewSet(mixins.RetrieveModelMixin, mixins.UpdateModelMixin, views
                 "supervisor": {"id": sup.id, "nombre": f"{sup.nombres} {sup.apellidos}".strip()} if sup else None,
                 "comentario": directiva.comentario if directiva else "",
                 "notas": len(directiva.notas or {}) if directiva else 0,
+                # Comentarios por bloque del dashboard: notas con clave «bloque.<key>».
+                "notas_bloques": {k.split(".", 1)[1]: v for k, v in (directiva.notas or {}).items()
+                                  if k.startswith("bloque.")} if directiva else {},
                 "protocolos": len(directiva.protocolos.all()) if directiva else 0,
                 "vencida": _vencida(directiva),
                 "progreso": progreso,
