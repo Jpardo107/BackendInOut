@@ -255,3 +255,16 @@ class InformeTests(APITestCase):
         self.assertEqual(planta["notas_bloques"], {"2": "Falta recorrido"})
         self.assertIn("Fecha de inicio del servicio", planta["bloques"][0]["faltan"])
         self.assertEqual(next(i for i in ds["instalaciones"] if i["nombre"] == "Bodega Sur")["estado"], "sin_iniciar")
+
+    def test_informe_con_muchas_instalaciones(self):
+        """Con decenas de instalaciones los gráficos se dividen por página (antes daba LayoutError)."""
+        from .informe import generar_html_correo, informe_pdf
+
+        datos = dict(nombre_contacto="x", correo_contacto="a@b.cl", telefono_contacto="1", comuna="Renca")
+        for n in range(70):
+            inst = Instalacion.objects.create(nombre=f"Instalación {n:02d}", direccion="Calle", **datos)
+            if n % 3 == 0:
+                Directiva.objects.create(instalacion=inst, datos={"general": {"calle": "Calle", "numero": str(n)}})
+        ds, pdf = informe_pdf(self.user)
+        self.assertTrue(pdf.startswith(b"%PDF"))
+        self.assertIn("instalaciones sin iniciar", generar_html_correo(ds))

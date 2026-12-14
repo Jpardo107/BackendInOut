@@ -199,7 +199,7 @@ def mensajes_ejecutivos(ds):
     bc = k["bloque_critico"]
     if bc:
         m.append(("media", f"<b>El cuello de botella es el bloque {bc['numero']} «{bc['titulo']}»</b>, con {bc['promedio']}% "
-                           f"de avance promedio y solo {bc['completos']} instalación(es) completa(s). Responsable: {bc['responsable']}."))
+                           f"de avance promedio y solo {bc['completos']} instalación(es) completa(s). Responsable: {bc['responsable'].rstrip('.')}."))
     listas = [i["nombre"] for i in insts if i["estado"] == "lista"]
     cerca = [i for i in insts if i["estado"] == "en_curso" and i["avance"] >= 90]
     if listas or cerca:
@@ -607,6 +607,16 @@ def portada(ds, logo):
     return h
 
 
+def _trozos(lista, primero, resto):
+    """Divide filas para que cada gráfico quepa en una página (un dibujo no se puede partir)."""
+    trozos, i, n = [], 0, primero
+    while i < len(lista) or not trozos:
+        trozos.append(lista[i:i + n])
+        i += n
+        n = resto
+    return trozos
+
+
 def panorama(ds):
     k = ds["k"]
     h = [Banda(1, "Panorama de la cartera", f"{k['total']} instalaciones activas"), Spacer(1, 3 * mm)]
@@ -620,10 +630,21 @@ def panorama(ds):
     t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 0),
                            ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("LEFTPADDING", (1, 0), (1, 0), 4 * mm)]))
     h += [t, Spacer(1, 4 * mm)]
-    h.append(tarjeta([P("Avance del levantamiento por instalación", "h3"),
-                      P("Porcentaje de la nueva directiva completado · color según su situación normativa", "small"),
-                      Spacer(1, 2 * mm), g_barras_instalacion(ds["instalaciones"], ancho=ANCHO - 12 * mm)]))
-    h.append(Spacer(1, 4 * mm))
+    orden = [i for i in sorted(ds["instalaciones"], key=lambda i: -i["avance"]) if i["avance"] > 0]
+    ceros = sorted((i for i in ds["instalaciones"] if i["avance"] == 0), key=lambda i: i["nombre"])
+    for n, trozo in enumerate(_trozos(orden, 22, 34) if orden else []):
+        cabecera = ([P("Avance del levantamiento por instalación", "h3"),
+                     P("Porcentaje de la nueva directiva completado · color según su situación normativa", "small")]
+                    if n == 0 else [P("Avance del levantamiento por instalación (continuación)", "h3")])
+        pie = []
+        if ceros and n == len(_trozos(orden, 22, 34)) - 1:
+            pie = [Spacer(1, 2 * mm), P(f"<b>Sin avance (0%), {len(ceros)}:</b> " + escape(", ".join(i["nombre"] for i in ceros)), "small")]
+        h.append(tarjeta(cabecera + [Spacer(1, 2 * mm), g_barras_instalacion(trozo, ancho=ANCHO - 12 * mm)] + pie))
+        h.append(Spacer(1, 4 * mm))
+    if not orden:
+        h.append(tarjeta([P("Avance del levantamiento por instalación", "h3"),
+                          P(f"Ninguna instalación tiene avance todavía ({len(ceros)} sin iniciar).", "small")]))
+        h.append(Spacer(1, 4 * mm))
     h.append(tarjeta([P("Situación por zona", "h3"), P("Cantidad de instalaciones por estado", "small"), Spacer(1, 2 * mm),
                       g_zonas(k["zonas"], ancho=ANCHO - 12 * mm)]))
     return h
@@ -633,8 +654,16 @@ def mapa_calor(ds):
     h = [Banda(2, "Mapa de brechas: instalación × bloque", "Dónde está exactamente lo que falta"), Spacer(1, 2 * mm),
          P("Cada celda muestra el avance del bloque en la instalación. Las filas están ordenadas por prioridad: arriba lo "
            "que más urge. Una columna clara indica un problema transversal (de proceso o de un área responsable); una "
-           "fila clara indica una instalación abandonada.", "lead"), Spacer(1, 3 * mm),
-         g_heatmap(ds["instalaciones"]), Spacer(1, 1 * mm), g_leyenda_rampa()]
+           "fila clara indica una instalación abandonada.", "lead"), Spacer(1, 3 * mm)]
+    vacias = [i for i in ds["instalaciones"] if all(b["avance"] == 0 for b in i["bloques"])]
+    con_datos = [i for i in ds["instalaciones"] if i not in vacias]
+    if con_datos:
+        for trozo in _trozos(con_datos, 30, 37):
+            h += [g_heatmap(trozo), Spacer(1, 2 * mm)]
+        h.append(g_leyenda_rampa())
+    if vacias:
+        h += [Spacer(1, 3 * mm), P(f"<b>Sin datos en ningún bloque ({len(vacias)}):</b> "
+                                   + escape(", ".join(sorted(i["nombre"] for i in vacias))), "small")]
     return h
 
 
@@ -646,8 +675,11 @@ def ley_anterior(ds):
          Spacer(1, 3 * mm)]
     if not papel:
         return h + [P("No hay instalaciones marcadas como vigentes con la ley anterior.", "small")]
-    h.append(tarjeta([P("Línea de tiempo de vencimientos", "h3"), Spacer(1, 1 * mm),
-                      g_linea_tiempo([i for i in papel if i["papel_dias"] is not None], ds["fecha_corte"], ancho=ANCHO - 12 * mm)]))
+    con_fecha = sorted([i for i in papel if i["papel_dias"] is not None], key=lambda i: i["papel_dias"])
+    for n, trozo in enumerate(_trozos(con_fecha, 18, 26)):
+        h.append(tarjeta([P("Línea de tiempo de vencimientos" + (" (continuación)" if n else ""), "h3"), Spacer(1, 1 * mm),
+                          g_linea_tiempo(trozo, ds["fecha_corte"], ancho=ANCHO - 12 * mm)]))
+        h.append(Spacer(1, 2 * mm))
     h.append(Spacer(1, 3 * mm))
     filas = [[cab("Instalación"), cab("Vence"), cab("Días"), cab("Chalecos anticorte"), cab("Nueva directiva"), cab("Prioridad")]]
     for i in sorted(papel, key=lambda i: i["papel_dias"] if i["papel_dias"] is not None else 99999):
@@ -695,7 +727,21 @@ def resumen_final(ds):
            "registrados (en azul).", "lead"),
          Spacer(1, 3 * mm)]
     filas = [[cab("Prioridad"), cab("Instalación"), cab("Avance"), cab("Pendiente y comentarios"), cab("Responsables")]]
+    # Las instalaciones sin iniciar y sin comentarios van agrupadas en una sola fila.
+    sin_iniciar = [i for i in ds["instalaciones"] if i["estado_cartera"] == "sin_iniciar" and not i["comentario"]
+                   and not i["notas"] and not i.get("notas_bloques") and not i["problemas"] and not i["guardias"]["vencidos"]]
+    if len(sin_iniciar) > 1:
+        filas.append([pill("critica"),
+                      P(f"<b>{len(sin_iniciar)} instalaciones</b><br/><font size='6.5' color='#8A93A6'>Sin iniciar</font>", "cell"),
+                      barra(0, ancho=13 * mm),
+                      P("• Iniciar el levantamiento: los 7 bloques están pendientes<br/><font size='7' color='#4A5468'>"
+                        + escape(", ".join(sorted(i["nombre"] for i in sin_iniciar))) + "</font>", "cell"),
+                      P("Supervisor", "cell")])
+    else:
+        sin_iniciar = []
     for i in ds["instalaciones"]:
+        if i in sin_iniciar:
+            continue
         if i["acciones"]:
             pend = "<br/>".join(f"• {escape(a[1])}" for a in sorted(i["acciones"])[:6])
             if len(i["acciones"]) > 6:
@@ -795,7 +841,18 @@ def generar_html_correo(ds, url_admin=""):
         for p, t in ds["mensajes"])
 
     filas = ""
-    for i in ds["instalaciones"]:
+    MAX_FILAS_CORREO = 20
+    grupo = [i for i in ds["instalaciones"] if i["estado_cartera"] == "sin_iniciar" and not i["comentario"]]
+    if len(grupo) > 1:
+        nombres = ", ".join(sorted(i["nombre"] for i in grupo))
+        filas += (f'<tr><td colspan="4" style="padding:9px 6px;border-bottom:1px solid #EEF1F6;{font}font-size:12px">'
+                  f'<b>{len(grupo)} instalaciones sin iniciar</b> <span style="background:#DC3C3D;color:#fff;font-size:9px;'
+                  f'font-weight:bold;padding:2px 7px;border-radius:10px">CRÍTICA</span><br>'
+                  f'<span style="color:#8A93A6;font-size:11px">{escape(nombres)}</span></td></tr>')
+    else:
+        grupo = []
+    resto = [i for i in ds["instalaciones"] if i not in grupo]
+    for i in resto[:MAX_FILAS_CORREO]:
         etq, color, _ = ESTADOS[i["estado_cartera"]]
         pend = "; ".join(a[1] for a in sorted(i["acciones"])[:2]) or "Sin pendientes"
         filas += (
@@ -811,6 +868,10 @@ def generar_html_correo(ds, url_admin=""):
             f'{PRIORIDADES[i["prioridad"]][1]};color:{texto_sobre(PRIORIDADES[i["prioridad"]][1])};{font}font-size:9px;'
             f'font-weight:bold;padding:3px 7px;border-radius:10px">{PRIORIDADES[i["prioridad"]][0]}</span></td></tr>')
 
+    total_inst = len(resto)
+    titulo_filas = f" · {MAX_FILAS_CORREO} MÁS URGENTES" if total_inst > MAX_FILAS_CORREO else ""
+    resto_filas = (f'<div style="{font}font-size:12px;color:#4A5468;padding-top:8px">Y {total_inst - MAX_FILAS_CORREO} '
+                   f'instalaciones más en el PDF adjunto.</div>' if total_inst > MAX_FILAS_CORREO else "")
     boton = (f'<a href="{url_admin}" style="display:inline-block;background:#1F4FD1;color:#fff;text-decoration:none;'
              f'{font}font-size:13px;font-weight:bold;padding:11px 20px;border-radius:8px">Abrir módulo de Directivas</a>'
              if url_admin else "")
@@ -835,8 +896,8 @@ def generar_html_correo(ds, url_admin=""):
 <div style="font-size:11px;color:#4A5468;margin-top:7px;line-height:18px">{leyenda}</div></td></tr>
 <tr><td style="padding:20px 32px 0 32px;{font}"><div style="font-size:11px;font-weight:bold;color:#1F4FD1;letter-spacing:.5px">LO QUE LA GERENCIA DEBE SABER</div>
 <table width="100%" cellpadding="0" cellspacing="0">{mensajes}</table></td></tr>
-<tr><td style="padding:20px 32px 0 32px;{font}"><div style="font-size:11px;font-weight:bold;color:#1F4FD1;letter-spacing:.5px">INSTALACIONES POR PRIORIDAD</div>
-<table width="100%" cellpadding="0" cellspacing="0" style="margin-top:6px">{filas}</table></td></tr>
+<tr><td style="padding:20px 32px 0 32px;{font}"><div style="font-size:11px;font-weight:bold;color:#1F4FD1;letter-spacing:.5px">INSTALACIONES POR PRIORIDAD{titulo_filas}</div>
+<table width="100%" cellpadding="0" cellspacing="0" style="margin-top:6px">{filas}</table>{resto_filas}</td></tr>
 <tr><td style="padding:22px 32px 28px 32px;{font}font-size:12px;color:#4A5468;line-height:18px">
 <b style="color:#0B1324">El informe completo va adjunto en PDF</b>: gráficos, mapa de brechas por bloque, directivas en papel,
 documentos del personal, y resumen de pendientes y comentarios por instalación.<br><br>{boton}</td></tr>
