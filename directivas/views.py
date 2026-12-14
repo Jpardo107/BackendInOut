@@ -11,12 +11,16 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from django.conf import settings
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.mail import EmailMultiAlternatives
+from django.core.validators import validate_email
 
 from documentacion.services import r2_storage
 from instalacion.models import Instalacion
 from user.acceso import AccesoDirectivas
 
-from . import excel
+from . import excel, informe
 from .alertas import alertas_activas, hoy
 from .geo_sync import sincronizar_seguro
 from .models import ActividadDirectiva, AvisoEnviado, Directiva, DirectivaGuardia, ProtocoloDirectiva, ReglaAlerta, protocolo_upload_key
@@ -136,6 +140,10 @@ class DirectivaViewSet(mixins.RetrieveModelMixin, mixins.UpdateModelMixin, views
                 "copiados": len(directiva.copiados) if directiva else 0,
                 "enviada_en": directiva.enviada_en if directiva else None,
                 "fecha_vencimiento": directiva.fecha_vencimiento if directiva else None,
+                "ley_anterior": bool(directiva and directiva.ley_anterior),
+                "ley_anterior_vencimiento": directiva.ley_anterior_vencimiento if directiva else None,
+                "chalecos_anticorte": directiva.chalecos_anticorte if directiva else None,
+                "chalecos_series": directiva.chalecos_series if directiva else [],
                 "actualizado_en": directiva.actualizado_en if directiva else None,
             })
         return Response(resultado)
@@ -206,6 +214,13 @@ class DirectivaViewSet(mixins.RetrieveModelMixin, mixins.UpdateModelMixin, views
             else:
                 registrar_actividad(directiva, self.request.user,
                                     f"{nombre} actualizó el bloque {bloque['numero']} de {inst}.", agrupar=True)
+        if "ley_anterior" in self.request.data:
+            if directiva.ley_anterior:
+                texto = (f"{nombre} marcó {inst} como vigente con la ley anterior "
+                         f"(vence el {directiva.ley_anterior_vencimiento.strftime('%d-%m-%Y')}).")
+            else:
+                texto = f"{nombre} quitó la marca de directiva vigente con la ley anterior en {inst}."
+            registrar_actividad(directiva, self.request.user, texto)
         if despues["total"] == 100 and antes["total"] < 100:
             registrar_actividad(directiva, self.request.user, f"{inst} quedó con los 7 bloques completos.")
 
@@ -422,3 +437,67 @@ class ResumenView(APIView):
             estados[estado] += 1
             avance.append({"instalacion": inst.nombre, "avance": progreso["total"], "estado": estado})
         return Response({"estados": estados, "avance": avance, "total": len(avance)})
+
+
+MAX_DESTINATARIOS_INFORME = 20
+
+
+class InformeView(APIView):
+    """GET: descarga el informe gerencial en PDF. POST {"correos": [...]}: lo envía por correo."""
+
+    permission_classes = [AccesoDirectivas]
+
+    def _generar(self, request):
+        try:
+            return informe.informe_pdf(request.user)
+        except ValueError as error:
+            raise ValidationError({"detail": str(error)})
+
+    def get(self, request):
+        ds, pdf = self._generar(request)
+        respuesta = HttpResponse(pdf, content_type="application/pdf")
+        respuesta["Content-Disposition"] = (
+            f'attachment; filename="informe-directivas-{ds["fecha_corte"].isoformat()}.pdf"')
+        return respuesta
+
+    def post(self, request):
+        crudos = request.data.get("correos") or []
+        if isinstance(crudos, str):
+            crudos = crudos.replace(";", ",").split(",")
+        correos = []
+        for correo in crudos:
+            correo = str(correo or "").strip().lower()
+            if not correo or correo in correos:
+                continue
+            try:
+                validate_email(correo)
+            except DjangoValidationError:
+                raise ValidationError({"correos": f"Correo inválido: {correo}"})
+            correos.append(correo)
+        if not correos:
+            raise ValidationError({"correos": "Ingresa al menos un correo."})
+        if len(correos) > MAX_DESTINATARIOS_INFORME:
+            raise ValidationError({"correos": f"Máximo {MAX_DESTINATARIOS_INFORME} destinatarios por envío."})
+
+        ds, pdf = self._generar(request)
+        k = ds["k"]
+        corte = informe.fmt_fecha(ds["fecha_corte"])
+        url_admin = f"{getattr(settings, 'POSTULACIONES_ADMIN_URL', '').rstrip('/')}/directivas"
+        texto = (f"Informe de Directivas de Funcionamiento, corte {corte}.\n\n"
+                 f"Cobertura normativa: {k['cumplimiento']}% ({k['respaldo']} de {k['total']} instalaciones con directiva "
+                 f"vigente o presentada a la SPD).\nAvance promedio del levantamiento: {k['avance']}%.\n\n"
+                 "El informe completo va adjunto en PDF.")
+        mensaje = EmailMultiAlternatives(
+            subject=f"Informe Directivas de Funcionamiento · {corte} · cobertura {k['cumplimiento']}%",
+            body=texto, from_email=getattr(settings, "INFORMACIONES_FROM_EMAIL", None), to=correos,
+            reply_to=[request.user.email] if request.user.email else None,
+        )
+        mensaje.attach_alternative(informe.generar_html_correo(ds, url_admin=url_admin), "text/html")
+        mensaje.attach(f"informe-directivas-{ds['fecha_corte'].isoformat()}.pdf", pdf, "application/pdf")
+        try:
+            mensaje.send(fail_silently=False)
+        except Exception as error:  # noqa: BLE001 - el SMTP lanza tipos variados
+            raise ValidationError({"detail": f"No se pudo enviar el correo: {error}"})
+        registrar_actividad(None, request.user, f"{_nombre(request.user)} envió el informe de directivas a "
+                                                f"{', '.join(correos)}."[:300])
+        return Response({"enviado_a": correos})

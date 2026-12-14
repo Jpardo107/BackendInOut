@@ -28,6 +28,11 @@ class Directiva(models.Model):
     # Comentarios tipo Excel: {"general.calle": "texto", "guardia.12.rut": "texto"}.
     notas = models.JSONField(default=dict, blank=True)
     comentario = models.TextField(blank=True, help_text="Comentario general de la instalación")
+    # Directiva aprobada en papel antes de la Ley 21.659 y aún vigente.
+    ley_anterior = models.BooleanField(default=False)
+    ley_anterior_vencimiento = models.DateField(null=True, blank=True)
+    chalecos_anticorte = models.BooleanField(null=True, blank=True, help_text="None = no informado")
+    chalecos_series = models.JSONField(default=list, blank=True, help_text="N° de serie de cada chaleco anticorte")
     creado_en = models.DateTimeField(auto_now_add=True)
     actualizado_en = models.DateTimeField(auto_now=True)
     actualizado_por = models.ForeignKey(

@@ -38,10 +38,32 @@ class DirectivaSerializer(serializers.ModelSerializer):
             "id", "instalacion", "instalacion_detalle", "datos", "supervisor", "supervisor_detalle",
             "supervisor_telefono", "supervisor_correo", "funciones", "fecha_levantamiento", "fecha_vencimiento",
             "autorizacion_monitoreo_vencimiento", "copiados", "enviada_en", "renovaciones", "notas", "comentario",
+            "ley_anterior", "ley_anterior_vencimiento", "chalecos_anticorte", "chalecos_series",
             "guardias", "protocolos", "progreso", "validacion", "actualizado_en",
         )
         # Las notas se fusionan campo a campo en la vista (PATCH {"notas": {"general.calle": "texto"}}).
         read_only_fields = ("instalacion", "copiados", "enviada_en", "renovaciones", "notas", "actualizado_en")
+
+    def validate_chalecos_series(self, value):
+        if not isinstance(value, list):
+            raise serializers.ValidationError("Envía una lista de números de serie.")
+        series = []
+        for serie in value:
+            serie = str(serie or "").strip()[:60]
+            if serie and serie.upper() not in {s.upper() for s in series}:
+                series.append(serie)
+        return series
+
+    def validate(self, attrs):
+        actual = lambda campo: attrs.get(campo, getattr(self.instance, campo, None))  # noqa: E731
+        if actual("ley_anterior"):
+            if not actual("ley_anterior_vencimiento"):
+                raise serializers.ValidationError({"ley_anterior_vencimiento": "Indica la fecha de vencimiento de la directiva."})
+            if actual("chalecos_anticorte") and not actual("chalecos_series"):
+                raise serializers.ValidationError({"chalecos_series": "Ingresa al menos un número de serie de chaleco."})
+        if "chalecos_anticorte" in attrs and not attrs["chalecos_anticorte"]:
+            attrs["chalecos_series"] = []
+        return attrs
 
     def get_instalacion_detalle(self, obj):
         inst = obj.instalacion

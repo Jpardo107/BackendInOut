@@ -190,3 +190,68 @@ class DirectivaApiTests(APITestCase):
         self.assertEqual(self.client.get(f"{url}{protocolo.id}/").json()["url"], "https://r2/firmada")
         self.assertEqual(self.client.delete(f"{url}{protocolo.id}/").status_code, 204)
         self.assertFalse(ProtocoloDirectiva.objects.exists())
+
+
+@override_settings(ACCESO_DIRECTIVAS=["sup"], INFORMACIONES_FROM_EMAIL="informaciones@inout.cl",
+                   EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+class InformeTests(APITestCase):
+    def setUp(self):
+        cargo = Cargo.objects.create(nombre="Supervisor")
+        self.user = Usuario.objects.create_user("sup", "x", nombres="Carla", apellidos="Soto", rut="1-9",
+                                                email="sup@inout.cl", cargo=cargo)
+        datos = dict(nombre_contacto="x", correo_contacto="a@b.cl", telefono_contacto="1", comuna="Renca")
+        self.inst = Instalacion.objects.create(nombre="Planta Lo Boza", direccion="Camino 1", **datos)
+        Instalacion.objects.create(nombre="Bodega Sur", direccion="Camino 2", **datos)
+        self.client.force_authenticate(self.user)
+        self.ficha = self.client.post("/api/directivas/fichas/", {"instalacion": self.inst.id}, format="json").json()
+
+    def url(self):
+        return f"/api/directivas/fichas/{self.ficha['id']}/"
+
+    def test_marca_ley_anterior_y_chalecos(self):
+        r = self.client.patch(self.url(), {"ley_anterior": True}, format="json")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("ley_anterior_vencimiento", r.json())
+        r = self.client.patch(self.url(), {"ley_anterior": True, "ley_anterior_vencimiento": "2027-03-31",
+                                           "chalecos_anticorte": True, "chalecos_series": []}, format="json")
+        self.assertIn("chalecos_series", r.json())
+        r = self.client.patch(self.url(), {"ley_anterior": True, "ley_anterior_vencimiento": "2027-03-31",
+                                           "chalecos_anticorte": True, "chalecos_series": [" AB-1 ", "ab-1", "", "CD-2"]},
+                              format="json")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["chalecos_series"], ["AB-1", "CD-2"])
+        fila = next(f for f in self.client.get("/api/directivas/fichas/").json() if f["id"] == self.ficha["id"])
+        self.assertTrue(fila["ley_anterior"])
+        r = self.client.patch(self.url(), {"chalecos_anticorte": False}, format="json")
+        self.assertEqual(r.json()["chalecos_series"], [])
+
+    def test_descarga_y_envio(self):
+        self.client.patch(self.url(), {"ley_anterior": True, "ley_anterior_vencimiento": "2030-01-01",
+                                       "comentario": "Cliente pide reunión", "notas": {"general.calle": "Revisar número"},
+                                       "datos": {"general": {"calle": "Camino Lo Boza", "tel_principal": "123"}}},
+                          format="json")
+        r = self.client.get("/api/directivas/informe/")
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.content.startswith(b"%PDF"))
+
+        self.assertEqual(self.client.post("/api/directivas/informe/", {"correos": []}, format="json").status_code, 400)
+        self.assertEqual(self.client.post("/api/directivas/informe/", {"correos": ["malo"]}, format="json").status_code, 400)
+        r = self.client.post("/api/directivas/informe/", {"correos": ["gerencia@inout.cl", "Gerencia@inout.cl", "ops@inout.cl"]},
+                             format="json")
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(len(mail.outbox), 1)
+        correo = mail.outbox[0]
+        self.assertEqual(correo.to, ["gerencia@inout.cl", "ops@inout.cl"])
+        self.assertEqual(correo.attachments[0][2], "application/pdf")
+        self.assertIn("Planta Lo Boza", correo.alternatives[0][0])
+
+    def test_dataset(self):
+        from .informe import construir_dataset
+
+        self.client.patch(self.url(), {"notas": {"bloque.lugar": "Falta recorrido"},
+                                       "datos": {"general": {"calle": "Camino"}}}, format="json")
+        ds = construir_dataset(self.user)
+        planta = next(i for i in ds["instalaciones"] if i["nombre"] == "Planta Lo Boza")
+        self.assertEqual(planta["notas_bloques"], {"2": "Falta recorrido"})
+        self.assertIn("Fecha de inicio del servicio", planta["bloques"][0]["faltan"])
+        self.assertEqual(next(i for i in ds["instalaciones"] if i["nombre"] == "Bodega Sur")["estado"], "sin_iniciar")
