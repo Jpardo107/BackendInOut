@@ -117,7 +117,18 @@ class DirectivaApiTests(APITestCase):
         self.assertEqual(otra.guardias.get().os10_vencimiento, date(2028, 10, 7))
 
     def test_acceso_restringido(self):
-        otro = Usuario.objects.create_user("otro", "x", nombres="O", apellidos="T", rut="3-5", email="o@inout.cl", is_superuser=True)
+        # Cualquier usuario que entra al admin tiene acceso (RR.HH., coordinadores, supervisores superusuarios).
+        rrhh = Usuario.objects.get(username="rh")
+        self.client.force_authenticate(rrhh)
+        self.assertEqual(self.client.get("/api/directivas/fichas/").status_code, 200)
+        self.assertEqual(self.client.get("/api/userinfo/").json()["acceso_directivas"], True)
+        jefe = Usuario.objects.create_user("jefe", "x", nombres="J", apellidos="S", rut="4-3", email="j@inout.cl",
+                                           cargo=Cargo.objects.get(nombre="Supervisor"), is_superuser=True)
+        self.client.force_authenticate(jefe)
+        self.assertEqual(self.client.get("/api/directivas/fichas/").status_code, 200)
+        # Un supervisor sin superusuario (no entra al admin) y fuera de ACCESO_DIRECTIVAS queda fuera.
+        otro = Usuario.objects.create_user("otro", "x", nombres="O", apellidos="T", rut="3-5", email="o@inout.cl",
+                                           cargo=Cargo.objects.get(nombre="Supervisor"))
         self.client.force_authenticate(otro)
         self.assertEqual(self.client.get("/api/directivas/fichas/").status_code, 403)
         self.assertEqual(self.client.get("/api/directivas/schema/").status_code, 403)

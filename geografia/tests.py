@@ -168,7 +168,12 @@ class ApiTests(APITestCase):
         self.assertEqual(self.client.get("/api/geography/quadrants/locate/?lat=-33.4&lon=-70.7").status_code, 401)
 
     def test_solo_usuarios_autorizados(self):
-        otro = Usuario.objects.create_user("otro", "x", nombres="O", apellidos="T", rut="3-5", email="o@inout.cl", is_staff=True)
+        rrhh = Usuario.objects.create_user("rh", "x", nombres="R", apellidos="H", rut="4-3", email="r@inout.cl",
+                                           cargo=Cargo.objects.create(nombre="RRHH"))
+        self.client.force_authenticate(rrhh)
+        self.assertEqual(self.client.get("/api/geography/installations/").status_code, 200)
+        otro = Usuario.objects.create_user("otro", "x", nombres="O", apellidos="T", rut="3-5", email="o@inout.cl",
+                                           cargo=Cargo.objects.get(nombre="Supervisor"))
         self.client.force_authenticate(otro)
         self.assertEqual(self.client.get("/api/geography/installations/").status_code, 403)
         self.assertEqual(self.client.get("/api/geography/config/").status_code, 403)
