@@ -264,11 +264,20 @@ def progreso_bloque(bloque, datos, guardias):
     return 0, 0
 
 
+# Se completan solos desde la instalación: por sí solos no cuentan como avance.
+AUTOCOMPLETADOS = ("region", "comuna")
+
+
 def calcular_progreso(datos, guardias):
     guardias = list(guardias)
+    conteos = [progreso_bloque(bloque, datos, guardias) for bloque in BLOQUES]
+    general = datos.get("general") or {}
+    auto = sum(1 for k in AUTOCOMPLETADOS if not _vacio(general.get(k)))
+    if auto and sum(h for h, _ in conteos) == auto:
+        # Solo región y comuna (autocompletadas): la directiva sigue sin iniciar.
+        conteos = [(0 if bloque["key"] == "general" else h, t) for bloque, (h, t) in zip(BLOQUES, conteos)]
     bloques = []
-    for bloque in BLOQUES:
-        hechos, total = progreso_bloque(bloque, datos, guardias)
+    for bloque, (hechos, total) in zip(BLOQUES, conteos):
         avance = min(1, hechos / total) if total else 0
         bloques.append({"key": bloque["key"], "numero": bloque["numero"], "titulo": bloque["titulo"],
                         "completados": hechos, "total": total, "avance": round(avance * 100)})

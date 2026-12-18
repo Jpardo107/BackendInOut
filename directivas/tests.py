@@ -26,6 +26,15 @@ class SchemaTests(APITestCase):
         self.assertTrue(rut_valido("23.671.781-K"))
         self.assertFalse(rut_valido("12.345.678-0"))
 
+    def test_region_y_comuna_solas_no_son_avance(self):
+        # Se autocompletan desde la instalación: solas dejan la directiva en 0% (antes figuraba con 2%).
+        solo_auto = {"general": {"region": "Metropolitana de Santiago", "comuna": "Renca"}}
+        self.assertEqual(calcular_progreso(solo_auto, [])["total"], 0)
+        con_dato = {"general": {**solo_auto["general"], "fecha_inicio": "01-03-2027"}}
+        progreso = calcular_progreso(con_dato, [])
+        self.assertEqual(progreso["bloques"][0]["completados"], 3)
+        self.assertGreater(progreso["total"], 0)
+
     def test_progreso_y_validacion(self):
         datos = {"general": {"fecha_inicio": "01-03-2027", "tel_principal": "2234"},
                  "sistemas": {"alarmas_externalizado": "No"},
