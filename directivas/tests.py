@@ -193,6 +193,19 @@ class DirectivaApiTests(APITestCase):
         perfil.refresh_from_db()
         self.assertIn("Cuadrante 77", [c["etiqueta"] for c in perfil.contactos])
 
+    def test_respaldo_pdf(self):
+        directiva = Directiva.objects.create(
+            instalacion=self.inst, datos={"general": {"calle": "Av. <Prueba> & Cía"}, "vulnerabilidades": [
+                {"vulnerabilidad": "Muro bajo", "medida": "Ronda"}]},
+            notas={"general.calle": "Confirmar numeración"}, ley_anterior=True, chalecos_anticorte=True,
+            chalecos_series=["CH-1"])
+        DirectivaGuardia.objects.create(directiva=directiva, rut="11.111.111-1", nombres="Ana", apellidos="Soto")
+        respuesta = self.client.get(f"/api/directivas/fichas/{directiva.id}/pdf/")
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertEqual(respuesta["Content-Type"], "application/pdf")
+        self.assertTrue(respuesta.content.startswith(b"%PDF-"))
+        self.assertIn("attachment", respuesta["Content-Disposition"])
+
     @mock.patch("directivas.views.r2_storage")
     def test_protocolos_pdf(self, r2):
         r2.generate_signed_url.return_value = "https://r2/firmada"
@@ -210,6 +223,14 @@ class DirectivaApiTests(APITestCase):
         self.assertEqual(self.client.get(f"{url}{protocolo.id}/").json()["url"], "https://r2/firmada")
         self.assertEqual(self.client.delete(f"{url}{protocolo.id}/").status_code, 204)
         self.assertFalse(ProtocoloDirectiva.objects.exists())
+        directorio = BytesIO(b"%PDF-1.4 directorio")
+        directorio.name = "Directorio SPD.pdf"
+        respuesta = self.client.post(url, {"archivos": [directorio], "tipo": "directorio"})
+        self.assertEqual(respuesta.status_code, 201, respuesta.content)
+        self.assertEqual(respuesta.json()[0]["tipo"], "directorio")
+        otro = BytesIO(b"%PDF-1.4 x")
+        otro.name = "x.pdf"
+        self.assertEqual(self.client.post(url, {"archivos": [otro], "tipo": "foto"}).status_code, 400)
 
 
 @override_settings(ACCESO_DIRECTIVAS=["sup"], INFORMACIONES_FROM_EMAIL="informaciones@inout.cl",

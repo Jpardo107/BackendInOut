@@ -20,7 +20,7 @@ from documentacion.services import r2_storage
 from instalacion.models import Instalacion
 from user.acceso import AccesoDirectivas
 
-from . import excel, informe
+from . import excel, informe, respaldo
 from .alertas import alertas_activas, hoy
 from .geo_sync import sincronizar_seguro
 from .models import ActividadDirectiva, AvisoEnviado, Directiva, DirectivaGuardia, ProtocoloDirectiva, ReglaAlerta, protocolo_upload_key
@@ -275,12 +275,24 @@ class DirectivaViewSet(mixins.RetrieveModelMixin, mixins.UpdateModelMixin, views
         respuesta["Content-Disposition"] = f'attachment; filename="directiva-{nombre}.xlsx"'
         return respuesta
 
+    @action(detail=True, methods=["get"])
+    def pdf(self, request, pk=None):
+        """PDF de respaldo con toda la información de la directiva de la instalación."""
+        directiva = self.get_object()
+        respuesta = HttpResponse(respaldo.generar(directiva, request.user), content_type="application/pdf")
+        nombre = slugify(directiva.instalacion.nombre) or "directiva"
+        respuesta["Content-Disposition"] = f'attachment; filename="directiva-{nombre}-{timezone.localdate().isoformat()}.pdf"'
+        return respuesta
+
     @action(detail=True, methods=["post"], url_path="protocolos", parser_classes=[MultiPartParser, FormParser])
     def subir_protocolos(self, request, pk=None):
         directiva = self.get_object()
         archivos = request.FILES.getlist("archivos") or request.FILES.getlist("archivo")
         if not archivos:
             raise ValidationError({"detail": "Adjunta al menos un PDF."})
+        tipo = request.data.get("tipo") or ProtocoloDirectiva.TIPO_PROTOCOLO
+        if tipo not in dict(ProtocoloDirectiva.TIPOS):
+            raise ValidationError({"detail": "Tipo de documento inválido."})
         for archivo in archivos:
             inicio = archivo.read(5)
             archivo.seek(0)
@@ -298,11 +310,15 @@ class DirectivaViewSet(mixins.RetrieveModelMixin, mixins.UpdateModelMixin, views
             archivo.content_type = "application/pdf"
             r2_storage.upload_document(archivo, key)
             creados.append(ProtocoloDirectiva.objects.create(
-                directiva=directiva, nombre=archivo.name[:200], storage_key=key, tamano=archivo.size, subido_por=request.user))
+                directiva=directiva, tipo=tipo, nombre=archivo.name[:200], storage_key=key, tamano=archivo.size,
+                subido_por=request.user))
         nombres = ", ".join(p.nombre for p in creados)
+        que = "el directorio de comunicaciones" if tipo == ProtocoloDirectiva.TIPO_DIRECTORIO else "protocolos"
         registrar_actividad(directiva, request.user,
-                            f"{_nombre(request.user)} subió protocolos a {directiva.instalacion.nombre}: {nombres}"[:300])
-        return Response(ProtocoloSerializer(directiva.protocolos.all(), many=True).data, status=status.HTTP_201_CREATED)
+                            f"{_nombre(request.user)} subió {que} a {directiva.instalacion.nombre}: {nombres}"[:300])
+        # directiva.protocolos.all() vendría del prefetch de get_object, sin los recién subidos.
+        actuales = ProtocoloDirectiva.objects.filter(directiva=directiva).select_related("subido_por")
+        return Response(ProtocoloSerializer(actuales, many=True).data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=["get", "delete"], url_path=r"protocolos/(?P<protocolo_id>\d+)")
     def protocolo(self, request, pk=None, protocolo_id=None):
@@ -315,7 +331,7 @@ class DirectivaViewSet(mixins.RetrieveModelMixin, mixins.UpdateModelMixin, views
                 pass
             protocolo.delete()
             registrar_actividad(directiva, request.user,
-                                f"{_nombre(request.user)} quitó el protocolo {protocolo.nombre} de {directiva.instalacion.nombre}."[:300])
+                                f"{_nombre(request.user)} quitó {'el directorio' if protocolo.tipo == ProtocoloDirectiva.TIPO_DIRECTORIO else 'el protocolo'} {protocolo.nombre} de {directiva.instalacion.nombre}."[:300])
             return Response(status=status.HTTP_204_NO_CONTENT)
         disposicion = "attachment" if request.query_params.get("descargar") else "inline"
         url = r2_storage.generate_signed_url(protocolo.storage_key, expires=300, filename=protocolo.nombre, disposition=disposicion)

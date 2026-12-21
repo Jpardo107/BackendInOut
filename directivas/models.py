@@ -52,9 +52,14 @@ def protocolo_upload_key(directiva_id, nombre):
 
 
 class ProtocoloDirectiva(models.Model):
-    """Protocolos en PDF que se adjuntan en el punto 8 del portal SPD."""
+    """PDF que se adjuntan en el portal SPD: protocolos (punto 8) y directorio de comunicaciones."""
+
+    TIPO_PROTOCOLO = "protocolo"
+    TIPO_DIRECTORIO = "directorio"
+    TIPOS = ((TIPO_PROTOCOLO, "Protocolo"), (TIPO_DIRECTORIO, "Directorio de comunicaciones ante la SPD"))
 
     directiva = models.ForeignKey(Directiva, on_delete=models.CASCADE, related_name="protocolos")
+    tipo = models.CharField(max_length=20, choices=TIPOS, default=TIPO_PROTOCOLO)
     nombre = models.CharField(max_length=200)
     storage_key = models.CharField(max_length=300)
     tamano = models.PositiveIntegerField(default=0)

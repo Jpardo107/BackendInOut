@@ -18,7 +18,7 @@ class ProtocoloSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ProtocoloDirectiva
-        fields = ("id", "nombre", "tamano", "subido_por_nombre", "creado_en")
+        fields = ("id", "tipo", "nombre", "tamano", "subido_por_nombre", "creado_en")
 
     def get_subido_por_nombre(self, obj):
         return f"{obj.subido_por.nombres} {obj.subido_por.apellidos}".strip() if obj.subido_por else ""
