@@ -1,6 +1,7 @@
 """PDF de respaldo con toda la información de la directiva de una instalación."""
 import io
 from datetime import date, datetime
+from zoneinfo import ZoneInfo
 from xml.sax.saxutils import escape
 
 from django.utils import timezone
@@ -14,6 +15,8 @@ from .informe import (
 )
 from .schema import BLOQUES, FUNCIONES_SUPERVISOR, campo_aplica
 
+# El servidor trabaja en UTC: las horas del respaldo se muestran en hora de Chile.
+CHILE = ZoneInfo("America/Santiago")
 SIN_DATO = '<font color="#A7AEBB">Sin dato</font>'
 
 
@@ -21,7 +24,7 @@ def _t(valor, vacio=SIN_DATO):
     if valor in (None, "", []):
         return vacio
     if isinstance(valor, datetime):
-        valor = timezone.localtime(valor).strftime("%d-%m-%Y %H:%M") if timezone.is_aware(valor) else valor.strftime("%d-%m-%Y")
+        valor = valor.astimezone(CHILE).strftime("%d-%m-%Y %H:%M") if timezone.is_aware(valor) else valor.strftime("%d-%m-%Y")
     elif isinstance(valor, date):
         valor = valor.strftime("%d-%m-%Y")
     return escape(str(valor)).replace("\n", "<br/>")
@@ -64,7 +67,7 @@ PERSONAL_ESTILO = {
 
 def _tabla_personal(guardias, notas):
     """Una fila por guardia y una columna por dato, agrupadas como en el portal SPD."""
-    hoy = timezone.localdate()
+    hoy = timezone.now().astimezone(CHILE).date()
     c, cc, hd = PERSONAL_ESTILO["c"], PERSONAL_ESTILO["cc"], PERSONAL_ESTILO["h"]
     grupos = [Paragraph("GUARDIA", hd), "", "", Paragraph("CREDENCIAL OS10", hd), "", "", "",
               Paragraph("OTROS DOCUMENTOS", hd), ""]
@@ -106,7 +109,7 @@ def generar(directiva, usuario=None):
     guardias = list(directiva.guardias.all())
     datos = directiva.datos or {}
     notas = directiva.notas or {}
-    ahora = timezone.localtime()
+    ahora = timezone.now().astimezone(CHILE)
     generado_por = f"{getattr(usuario, 'nombres', '')} {getattr(usuario, 'apellidos', '')}".strip() if usuario else ""
     h = []
 

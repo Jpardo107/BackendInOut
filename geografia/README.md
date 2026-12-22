@@ -163,3 +163,17 @@ Las pruebas usan geometrías mínimas de prueba; la verificación con datos real
 - Ninguna fuente publicada trae horarios de atención; MINSAL informa el tipo de urgencia, no el horario.
 - El plano del PDF es esquemático (sin cartografía base). La imagen con mapa base la exportará el frontend (Leaflet).
 - Overpass (OSM) responde 502 a ratos; el importador reintenta y, si falla, conserva los datos previos. Lo detectado en OSM no aparece en las fichas hasta que un administrador lo verifica.
+
+## Mutual de Seguridad (centro más cercano que está atendiendo)
+
+- La Mutual no publica su red en un formato legible por máquina (el sitio bloquea consultas automáticas). Los centros
+  de la RM se precargan desde OpenStreetMap con la fuente `osm-mutualidad` (botón «Actualizar desde OpenStreetMap»
+  en el panel «Red Mutual de Seguridad» o `POST admin/import/ {"fuente": "osm-mutualidad"}`). Si Overpass no responde
+  se usa la copia `geografia/datos/mutual_osm.json` (descargada el 22-12-2026).
+- Cada centro tiene `atiende_24h` o `horario_semanal` (`lun_vie`, `sab`, `dom` = domingo y festivos, `HH:MM-HH:MM`).
+  Un centro sin horario no se considera abierto. Se edita en el panel «Red Mutual de Seguridad» del mapa.
+- `mutual.resumen(lat, lon)` entrega la más cercana **abierta ahora** (hora de Chile; el servidor corre en UTC) y las de
+  referencia para días hábiles y para noches/fines de semana/festivos. Festivos: fijos + Viernes y Sábado Santo;
+  los que se trasladan cada año van en `settings.FERIADOS_EXTRA`.
+- Al crear una instalación (`senales.py`) se geocodifica su dirección y se analiza en segundo plano: queda con cuadrante,
+  servicios y mutual, «por validar». `perfil.mutualidad` guarda la de noches/fines de semana para el anexo.

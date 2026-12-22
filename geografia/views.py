@@ -15,13 +15,13 @@ from rest_framework.views import APIView
 from instalacion.models import Instalacion
 from user.acceso import AccesoDirectivas, tiene_acceso_directivas
 
-from . import reportes, servicios
+from . import mutual, reportes, servicios
 from .constantes import CENTRO_INICIAL, FUENTES, GRUPOS_SERVICIOS, NUMEROS_NACIONALES, RADIOS_KM, REGIONES
 from .geo import coordenadas_validas, haversine_km, normalizar
 from .importadores.archivos import ArchivoCuadrantes, ArchivoServicios, slug_archivo
 from .importadores.base import ErrorImportacion
 from .importadores.oficiales import IMPORTADORES
-from .importadores.osm import ComplementariaOSM
+from .importadores.osm import ComplementariaOSM, MutualidadOSM
 from .models import (
     AreaAdministrativa, CambioGeografico, CuadrantePolicial, EstadoVerificacion, FuenteGeografica,
     PerfilEmergenciaInstalacion, ServicioEmergencia,
@@ -220,7 +220,8 @@ class UbicarCuadranteView(GeoView):
 # ---------------------------------------------------------------- servicios de emergencia
 
 EDITABLES_SERVICIO = ["nombre", "institucion", "subcategoria", "direccion", "comuna", "latitud", "longitud", "telefono",
-                      "horario", "atencion_urgencia", "sitio_web", "estado_operativo", "observaciones", "estado_verificacion", "activo"]
+                      "horario", "atencion_urgencia", "sitio_web", "estado_operativo", "observaciones", "estado_verificacion", "activo",
+                      "atiende_24h", "horario_semanal"]
 
 
 @transaction.atomic
@@ -317,7 +318,10 @@ class ServicioDetalleView(GeoView):
 
     def patch(self, request, pk):
         s = get_object_or_404(ServicioEmergencia.objects.select_related("fuente"), pk=pk)
-        return Response(servicios.serializar_servicio(editar_registro(s, request.data, EDITABLES_SERVICIO, request.user)))
+        datos = dict(request.data)
+        if "horario_semanal" in datos:
+            datos["horario_semanal"] = mutual.validar_horario(datos["horario_semanal"])
+        return Response(servicios.serializar_servicio(editar_registro(s, datos, EDITABLES_SERVICIO, request.user)))
 
 
 class CercanosView(GeoView):
@@ -637,10 +641,12 @@ class ImportarView(GeoView):
             clave = datos.get("fuente")
             if clave == "osm-complementaria":
                 resultado = ComplementariaOSM(region_codigo=datos.get("region", "13")).ejecutar(forzar=True, usuario=request.user)
+            elif clave == "osm-mutualidad":
+                resultado = MutualidadOSM(region_codigo=datos.get("region", "13")).ejecutar(forzar=True, usuario=request.user)
             elif clave in IMPORTADORES:
                 resultado = IMPORTADORES[clave]().ejecutar(forzar=bool(datos.get("forzar")), usuario=request.user)
             else:
-                raise ValidationError({"fuente": f"Fuente desconocida. Opciones: {list(IMPORTADORES) + ['osm-complementaria']}"})
+                raise ValidationError({"fuente": f"Fuente desconocida. Opciones: {list(IMPORTADORES) + ['osm-complementaria', 'osm-mutualidad']}"})
             servicios.completar_comunas()
             return Response(resultado)
         except ErrorImportacion as error:

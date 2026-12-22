@@ -277,3 +277,55 @@ class CarabinerosCLTests(TestCase):
             _, registros = imp.obtener(fuente)
         self.assertGreater(len(registros), 300)
         self.assertIn("copia del", imp.origen)
+
+
+class MutualTests(TestCase):
+    """La mutual «más cercana» es la más cercana entre las que están atendiendo en ese momento."""
+
+    def setUp(self):
+        from . import mutual
+
+        self.m = mutual
+        fuente = FuenteGeografica.objects.create(clave="mut", nombre="Mutual", institucion="Pruebas", tipo="manual")
+        # Centro de barrio a 1 km, solo días hábiles; hospital 24 h a ~8 km; un centro de otra mutual muy cerca.
+        self.barrio = crear_servicio(fuente, "b", "Mutual de Seguridad · Renca", "mutualidad", -33.41, -70.72,
+                                     horario_semanal={"lun_vie": "08:00-20:00", "sab": "09:00-13:00", "dom": ""})
+        self.hospital = crear_servicio(fuente, "h", "Hospital Clínico Mutual de Seguridad", "mutualidad", -33.457, -70.70,
+                                       atiende_24h=True)
+        crear_servicio(fuente, "o", "Otra mutualidad", "mutualidad", -33.401, -70.721, atiende_24h=True)
+        self.lat, self.lon = -33.40, -70.72
+
+    def _ahora(self, *args):
+        from datetime import datetime
+
+        return self.m.resumen(self.lat, self.lon, datetime(*args, tzinfo=self.m.ZONA_CHILE))["ahora"]["nombre"]
+
+    def test_horario_habil_noche_fin_de_semana_y_festivo(self):
+        self.assertEqual(self._ahora(2026, 12, 22, 11, 0), self.barrio.nombre)      # martes 11:00
+        self.assertEqual(self._ahora(2026, 12, 22, 21, 30), self.hospital.nombre)   # martes de noche
+        self.assertEqual(self._ahora(2026, 12, 26, 10, 0), self.barrio.nombre)      # sábado en la mañana
+        self.assertEqual(self._ahora(2026, 12, 26, 23, 0), self.hospital.nombre)    # sábado de noche
+        self.assertEqual(self._ahora(2026, 12, 27, 11, 0), self.hospital.nombre)    # domingo
+        self.assertEqual(self._ahora(2026, 12, 25, 11, 0), self.hospital.nombre)    # Navidad (festivo, viernes)
+        self.assertEqual(self._ahora(2027, 3, 26, 11, 0), self.hospital.nombre)     # Viernes Santo 2027
+
+    def test_referencias_para_la_directiva_y_otra_mutualidad_excluida(self):
+        r = self.m.resumen(self.lat, self.lon)
+        self.assertEqual(r["habil"]["nombre"], self.barrio.nombre)
+        self.assertEqual(r["fuera_horario"]["nombre"], self.hospital.nombre)
+        self.assertEqual(r["centros"], 2)
+
+    def test_turno_que_cruza_medianoche_y_validacion(self):
+        from datetime import datetime
+
+        from rest_framework.exceptions import ValidationError
+
+        self.barrio.horario_semanal = {"lun_vie": "20:00-08:00"}
+        self.barrio.save()
+        self.assertTrue(self.m.atiende(self.barrio, datetime(2026, 12, 23, 2, 0, tzinfo=self.m.ZONA_CHILE)))
+        self.assertFalse(self.m.atiende(self.barrio, datetime(2026, 12, 23, 12, 0, tzinfo=self.m.ZONA_CHILE)))
+        self.assertEqual(self.m.validar_horario({"sab": " 09:00-13:00 ", "dom": ""}), {"sab": "09:00-13:00", "dom": ""})
+        with self.assertRaises(ValidationError):
+            self.m.validar_horario({"lun_vie": "8 a 20"})
+        with self.assertRaises(ValidationError):
+            self.m.validar_horario({"martes": "08:00-20:00"})

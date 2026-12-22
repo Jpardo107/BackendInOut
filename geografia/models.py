@@ -170,6 +170,9 @@ class ServicioEmergencia(RegistroImportado):
     telefono = models.CharField(max_length=80, blank=True, help_text="Vacío = pendiente de verificación")
     telefono_emergencia = models.CharField(max_length=10, blank=True)
     horario = models.CharField(max_length=200, blank=True)
+    # Mutualidad: si atiende 24 h y su horario semanal {"lun_vie": "08:00-20:00", "sab": "", "dom": ""} (vacío = cerrado).
+    atiende_24h = models.BooleanField(null=True, blank=True)
+    horario_semanal = models.JSONField(default=dict, blank=True)
     atencion_urgencia = models.BooleanField(null=True, blank=True, help_text="Solo verdadero si la fuente lo acredita")
     sitio_web = models.URLField(max_length=300, blank=True)
     codigo_institucional = models.CharField(max_length=60, blank=True, db_index=True)

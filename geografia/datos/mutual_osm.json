@@ -1,0 +1,186 @@
+{
+ "fuente": "OpenStreetMap (Overpass API) · © colaboradores de OpenStreetMap (ODbL)",
+ "descargado": "2026-12-22",
+ "consulta": "nwr[\"name\"~\"Mutual de Seguridad\",i][amenity~hospital|clinic|doctors] / [healthcare]",
+ "elements": [
+  {
+   "type": "node",
+   "id": 4085187235,
+   "lat": -34.2931071,
+   "lon": -71.3110457,
+   "tags": {
+    "addr:country": "CL",
+    "amenity": "clinic",
+    "name": "Mutual de Seguridad"
+   }
+  },
+  {
+   "type": "node",
+   "id": 6170419588,
+   "lat": -33.5140494,
+   "lon": -70.6055732,
+   "tags": {
+    "addr:country": "CL",
+    "amenity": "doctors",
+    "healthcare": "doctor",
+    "name": "Mutual de Seguridad"
+   }
+  },
+  {
+   "type": "node",
+   "id": 13378898521,
+   "lat": -34.2617825,
+   "lon": -71.0175632,
+   "tags": {
+    "addr:city": "Coltauco",
+    "addr:street": "Ruta H-30",
+    "amenity": "doctors",
+    "healthcare": "doctor",
+    "healthcare:speciality": "general",
+    "name": "Mutual de Seguridad"
+   }
+  },
+  {
+   "type": "way",
+   "id": 28773646,
+   "center": {
+    "lat": -33.0278108,
+    "lon": -71.5433917
+   },
+   "tags": {
+    "addr:city": "Viña del Mar",
+    "addr:country": "CL",
+    "addr:housenumber": "1325",
+    "addr:street": "Viana",
+    "amenity": "clinic",
+    "healthcare": "clinic",
+    "name": "Mutual de Seguridad",
+    "source": "Kaart Ground Survey 2017",
+    "wheelchair": "yes"
+   }
+  },
+  {
+   "type": "way",
+   "id": 115512159,
+   "center": {
+    "lat": -33.809707,
+    "lon": -70.7421542
+   },
+   "tags": {
+    "addr:city": "Paine",
+    "addr:country": "CL",
+    "addr:housenumber": "620",
+    "addr:street": "Avenida General Baquedano",
+    "amenity": "clinic",
+    "emergency": "ambulance_station",
+    "healthcare": "clinic",
+    "name": "Mutual de Seguridad"
+   }
+  },
+  {
+   "type": "way",
+   "id": 185100546,
+   "center": {
+    "lat": -33.4571245,
+    "lon": -70.7007123
+   },
+   "tags": {
+    "addr:city": "Estación Central",
+    "addr:country": "CL",
+    "addr:housename": "Mutual de Seguridad",
+    "addr:housenumber": "4850",
+    "addr:street": "Avenida Libertador Bernardo O'Higgins",
+    "amenity": "hospital",
+    "emergency": "yes",
+    "healthcare": "hospital",
+    "name": "Hospital Clínico Mutual de Seguridad",
+    "phone": "+56227879000",
+    "wheelchair": "yes"
+   }
+  },
+  {
+   "type": "way",
+   "id": 197993250,
+   "center": {
+    "lat": -34.1555367,
+    "lon": -70.7370559
+   },
+   "tags": {
+    "addr:country": "CL",
+    "amenity": "clinic",
+    "name": "Clinica Mutual de Seguridad de Rancagua",
+    "note": "Correcciones masivas a ortografía en nombres de importaciones hechas por equipo de gendarmería"
+   }
+  },
+  {
+   "type": "way",
+   "id": 555510405,
+   "center": {
+    "lat": -33.4271699,
+    "lon": -70.6106628
+   },
+   "tags": {
+    "addr:city": "Providencia",
+    "addr:housenumber": "438",
+    "addr:street": "Avenida Pedro de Valdivia",
+    "amenity": "doctors",
+    "building": "yes",
+    "healthcare": "doctor",
+    "name": "Mutual de Seguridad"
+   }
+  },
+  {
+   "type": "way",
+   "id": 650853428,
+   "center": {
+    "lat": -33.5908659,
+    "lon": -70.7028446
+   },
+   "tags": {
+    "addr:city": "San Bernardo",
+    "addr:housenumber": "339",
+    "addr:street": "Freire",
+    "amenity": "doctors",
+    "building": "yes",
+    "healthcare": "doctor",
+    "name": "Mutual de Seguridad"
+   }
+  },
+  {
+   "type": "way",
+   "id": 1162464142,
+   "center": {
+    "lat": -33.3646734,
+    "lon": -70.7017127
+   },
+   "tags": {
+    "addr:country": "CL",
+    "addr:housenumber": "7500",
+    "addr:street": "Avenida Presidente Eduardo Frei Montalva",
+    "amenity": "clinic",
+    "healthcare": "clinic",
+    "name": "Mutual de Seguridad",
+    "website": "https://www.mutual.cl/",
+    "wikidata": "Q20018971",
+    "wikipedia": "es:Mutual de Seguridad C.Ch.C."
+   }
+  },
+  {
+   "type": "way",
+   "id": 1272108239,
+   "center": {
+    "lat": -33.5326343,
+    "lon": -70.7047414
+   },
+   "tags": {
+    "addr:city": "Lo Espejo",
+    "addr:housenumber": "03200",
+    "addr:street": "Avenida Lo Espejo",
+    "amenity": "doctors",
+    "building": "yes",
+    "healthcare": "doctor",
+    "name": "Mutual de Seguridad"
+   }
+  }
+ ]
+}

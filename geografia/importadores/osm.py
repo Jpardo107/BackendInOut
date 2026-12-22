@@ -4,6 +4,9 @@ Nunca reemplaza datos oficiales: solo agrega posibles establecimientos que no ex
 oficiales (no hay uno de la misma categoría a menos de 150 m), y siempre como «Pendiente de verificación».
 Se consulta por región (bbox) para respetar los límites de uso de Overpass.
 """
+import json
+from pathlib import Path
+
 from ..constantes import NUMERO_EMERGENCIA_POR_CATEGORIA, REGIONES
 from ..geo import bbox_radio, coordenadas_validas, haversine_km
 from ..models import AreaAdministrativa, EstadoVerificacion, ServicioEmergencia
@@ -83,3 +86,77 @@ class ComplementariaOSM(Importador):
                                     estado_nuevo=EstadoVerificacion.PENDIENTE)
         resumen["omitidos_por_existir_en_fuente_oficial"] = self.duplicados
         return resumen
+
+
+# Espejos de Overpass: el servidor principal suele estar saturado.
+COPIA_MUTUAL = Path(__file__).resolve().parent.parent / "datos" / "mutual_osm.json"
+ESPEJOS_OVERPASS = ["https://overpass.kumi.systems/api/interpreter", "https://maps.mail.ru/osm/tools/overpass/api/interpreter"]
+SUBCATEGORIA_MUTUAL = {"hospital": "hospital", "clinic": "clinica", "doctors": "centro_atencion"}
+
+
+class MutualidadOSM(ComplementariaOSM):
+    """Centros de atención de la Mutual de Seguridad CChC desde OpenStreetMap (quedan pendientes de verificación).
+
+    Se marca «24 horas» solo si OSM lo informa (opening_hours=24/7 o servicio de urgencia); el resto del horario se
+    completa a mano. Las oficinas administrativas (sin atención de salud) no se cargan.
+    """
+    clave = "osm-mutualidad"
+
+    def obtener(self, fuente):
+        s, w, n, e = self._bbox()
+        caja = f"({s},{w},{n},{e})"
+        nombre = '"name"~"Mutual de Seguridad",i'
+        consulta = (f"[out:json][timeout:120];(nwr[{nombre}][\"amenity\"~\"^(hospital|clinic|doctors)$\"]{caja};"
+                    f"nwr[{nombre}][\"healthcare\"]{caja};);out center tags;")
+        datos, ultimo_error = None, None
+        for url in [self.url, *ESPEJOS_OVERPASS]:
+            try:
+                datos = descargar_json(url, data={"data": consulta})
+                break
+            except ErrorImportacion as error:
+                ultimo_error = error
+        if datos is None:
+            # Overpass suele estar saturado: se usa la copia guardada en el repositorio (con su fecha).
+            if not COPIA_MUTUAL.exists():
+                raise ultimo_error or ErrorImportacion("Overpass no respondió.")
+            datos = json.loads(COPIA_MUTUAL.read_text(encoding="utf-8"))
+            fuente.version = f"Copia OSM del {datos.get('descargado', 's/f')} (Overpass no respondió)"
+            fuente.save(update_fields=["version"])
+        from ..servicios import comuna_de_punto
+
+        elementos = datos.get("elements") or []
+        registros = []
+        for el in elementos:
+            tags = el.get("tags") or {}
+            lat = el.get("lat") or (el.get("center") or {}).get("lat")
+            lon = el.get("lon") or (el.get("center") or {}).get("lon")
+            if not coordenadas_validas(lat, lon) or not tags.get("name") or not (s <= lat <= n and w <= lon <= e):
+                continue
+            comuna = comuna_de_punto(lat, lon)
+            if comuna and comuna.region_codigo != self.region_codigo:
+                continue
+            tipo = tags.get("amenity") or "doctors"
+            horario = tags.get("opening_hours", "")
+            veinticuatro = horario.strip() == "24/7" or tags.get("emergency") == "yes"
+            direccion = " ".join(x for x in (tags.get("addr:street", ""), tags.get("addr:housenumber", "")) if x)
+            registro = {
+                "clave_externa": f"{el['type']}/{el['id']}",
+                # Varios centros se llaman solo «Mutual de Seguridad»: se agrega la comuna para distinguirlos.
+                "nombre": (f"{tags['name']} · {comuna.nombre}" if comuna and tags["name"].strip().lower() == "mutual de seguridad"
+                           else tags["name"]),
+                "institucion": "Mutual de Seguridad CChC",
+                "categoria": "mutualidad", "subcategoria": SUBCATEGORIA_MUTUAL.get(tipo, "centro_atencion"),
+                "region_codigo": self.region_codigo, "region": REGIONES.get(self.region_codigo, ""),
+                "comuna": comuna.nombre if comuna else tags.get("addr:city", ""), "direccion": direccion,
+                "latitud": float(lat), "longitud": float(lon),
+                "telefono": tags.get("phone", "") or tags.get("contact:phone", ""),
+                "sitio_web": (tags.get("website") or "")[:300],
+                "horario": horario[:200],
+                "observaciones": "Detectado en OpenStreetMap; confirmar dirección, teléfono y horario con la Mutual.",
+                "atributos_originales": tags,
+            }
+            if veinticuatro:
+                registro["atiende_24h"] = True
+            registros.append(registro)
+        self.duplicados = 0
+        return elementos, registros

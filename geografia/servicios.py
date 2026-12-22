@@ -79,6 +79,7 @@ def serializar_servicio(s, lat=None, lon=None):
         "telefono": s.telefono or PENDIENTE_VERIFICACION, "telefono_verificado": bool(s.telefono),
         "telefono_fuente": (s.atributos_originales or {}).get("telefono_fuente") or (s.fuente.nombre if s.telefono else ""),
         "telefono_emergencia": s.telefono_emergencia, "horario": s.horario,
+        "atiende_24h": s.atiende_24h, "horario_semanal": s.horario_semanal or {},
         "atencion_urgencia": s.atencion_urgencia, "sitio_web": s.sitio_web,
         "estado_verificacion": s.estado_verificacion, "estado_operativo": s.estado_operativo,
         "fuente": s.fuente.nombre, "fuente_oficial": s.fuente.oficial,
@@ -312,6 +313,9 @@ def analizar(perfil, lat, lon, radio_km=5, usuario=None, calcular_rutas=False):
             referencia = CuadrantePolicial.objects.get(pk=ubicacion["cuadrantes"][0]["id"])
     perfil.unidad_jurisdiccional = unidad_jurisdiccional(referencia)
     perfil.unidad_cercana = cuartel_mas_cercano(lat, lon)
+    # Para la ficha y el anexo: la mutual que atiende de noche, fines de semana y festivos (siempre abierta).
+    from . import mutual
+    perfil.mutualidad = mutual.mas_cercana_abierta(lat, lon, mutual._momento_referencia(*mutual.REFERENCIA_FUERA)) or perfil.mutualidad
     perfil.servicios = servicios
     perfil.generado_en = timezone.now()
     perfil.validado_en = None
@@ -323,6 +327,8 @@ def analizar(perfil, lat, lon, radio_km=5, usuario=None, calcular_rutas=False):
 
 def ficha(perfil):
     """Representación completa del perfil para el panel de resultados y los informes."""
+    from . import mutual
+
     servicios_ids = [s["servicio"] for s in perfil.servicios]
     por_id = {s.id: s for s in ServicioEmergencia.objects.filter(id__in=servicios_ids).select_related("fuente")}
     servicios = []
@@ -343,6 +349,8 @@ def ficha(perfil):
         "unidad_jurisdiccional": serializar_servicio(perfil.unidad_jurisdiccional, lat, lon) if perfil.unidad_jurisdiccional else None,
         "unidad_cercana": serializar_servicio(perfil.unidad_cercana, lat, lon) if perfil.unidad_cercana and lat is not None else None,
         "mutualidad": serializar_servicio(perfil.mutualidad, lat, lon) if perfil.mutualidad and lat is not None else None,
+        # La mutual más cercana que está atendiendo en este momento (y las de referencia hábil / fuera de horario).
+        "mutual": mutual.resumen(lat, lon),
         "servicios": servicios,
         "contactos": perfil.contactos,
         "observaciones": perfil.observaciones,

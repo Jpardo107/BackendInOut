@@ -137,4 +137,16 @@ FUENTES = {
         "frecuencia_dias": 0,
         "observaciones": "Solo detecta posibles establecimientos faltantes; quedan pendientes de verificación y nunca reemplazan datos oficiales.",
     },
+    "osm-mutualidad": {
+        "nombre": "Centros Mutual de Seguridad CChC (OpenStreetMap)",
+        "institucion": "Colaboradores de OpenStreetMap",
+        "url": "https://overpass-api.de/api/interpreter",
+        "url_ficha": "https://www.openstreetmap.org/copyright",
+        "tipo": "osm",
+        "oficial": False,
+        "licencia": "ODbL 1.0 · © colaboradores de OpenStreetMap",
+        "frecuencia_dias": 0,
+        "observaciones": "La Mutual no publica su red en un formato que se pueda leer automáticamente: los centros se "
+                         "precargan desde OSM y el horario (24 h o semanal) se confirma a mano en Georreferenciación.",
+    },
 }
