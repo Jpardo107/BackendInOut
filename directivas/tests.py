@@ -26,6 +26,13 @@ class SchemaTests(APITestCase):
         self.assertTrue(rut_valido("23.671.781-K"))
         self.assertFalse(rut_valido("12.345.678-0"))
 
+    def test_chalecos_spd_desde_elementos_defensivos(self):
+        from .schema import chalecos_spd
+        texto = ("02 chalecos anticorte color negro, N° de serie 2177645-242 y 2177645 - 243, poliza 01-11-009162, "
+                 "certificado 2177645-A, otro 2177645-242, teléfono 912345678-1234")
+        self.assertEqual(chalecos_spd({"servicio": {"elementos_defensivos": texto}}), ["2177645-242", "2177645-243"])
+        self.assertEqual(chalecos_spd({}), [])
+
     def test_region_y_comuna_solas_no_son_avance(self):
         # Se autocompletan desde la instalación: solas dejan la directiva en 0% (antes figuraba con 2%).
         solo_auto = {"general": {"region": "Metropolitana de Santiago", "comuna": "Renca"}}

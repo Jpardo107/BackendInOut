@@ -24,7 +24,7 @@ from . import excel, informe, respaldo
 from .alertas import alertas_activas, hoy
 from .geo_sync import sincronizar_seguro
 from .models import ActividadDirectiva, AvisoEnviado, Directiva, DirectivaGuardia, ProtocoloDirectiva, ReglaAlerta, protocolo_upload_key
-from .schema import BLOQUES, BLOQUES_POR_KEY, DOCUMENTOS, FUNCIONES_SUPERVISOR, calcular_progreso, schema_publico
+from .schema import BLOQUES, BLOQUES_POR_KEY, DOCUMENTOS, FUNCIONES_SUPERVISOR, calcular_progreso, chalecos_spd, schema_publico
 from .serializers import (
     ActividadSerializer, AvisoEnviadoSerializer, DirectivaGuardiaSerializer, DirectivaSerializer, ProtocoloSerializer,
     ReglaAlertaSerializer,
@@ -144,6 +144,8 @@ class DirectivaViewSet(mixins.RetrieveModelMixin, mixins.UpdateModelMixin, views
                 "ley_anterior_vencimiento": directiva.ley_anterior_vencimiento if directiva else None,
                 "chalecos_anticorte": directiva.chalecos_anticorte if directiva else None,
                 "chalecos_series": directiva.chalecos_series if directiva else [],
+                # Series escritas en el punto 3 (elementos defensivos) de la directiva para la SPD.
+                "chalecos_spd": chalecos_spd(directiva.datos) if directiva else [],
                 "actualizado_en": directiva.actualizado_en if directiva else None,
             })
         return Response(resultado)

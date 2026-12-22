@@ -1,7 +1,7 @@
 from rest_framework import serializers
 
 from .models import ActividadDirectiva, AvisoEnviado, Directiva, DirectivaGuardia, ProtocoloDirectiva, ReglaAlerta
-from .schema import CANALES, DESTINATARIOS, calcular_progreso, validar
+from .schema import CANALES, DESTINATARIOS, calcular_progreso, chalecos_spd, validar
 
 
 class DirectivaGuardiaSerializer(serializers.ModelSerializer):
@@ -31,6 +31,7 @@ class DirectivaSerializer(serializers.ModelSerializer):
     protocolos = ProtocoloSerializer(many=True, read_only=True)
     progreso = serializers.SerializerMethodField()
     validacion = serializers.SerializerMethodField()
+    chalecos_spd = serializers.SerializerMethodField()
 
     class Meta:
         model = Directiva
@@ -38,7 +39,7 @@ class DirectivaSerializer(serializers.ModelSerializer):
             "id", "instalacion", "instalacion_detalle", "datos", "supervisor", "supervisor_detalle",
             "supervisor_telefono", "supervisor_correo", "funciones", "fecha_levantamiento", "fecha_vencimiento",
             "autorizacion_monitoreo_vencimiento", "copiados", "enviada_en", "renovaciones", "notas", "comentario",
-            "ley_anterior", "ley_anterior_vencimiento", "chalecos_anticorte", "chalecos_series",
+            "ley_anterior", "ley_anterior_vencimiento", "chalecos_anticorte", "chalecos_series", "chalecos_spd",
             "guardias", "protocolos", "progreso", "validacion", "actualizado_en",
         )
         # Las notas se fusionan campo a campo en la vista (PATCH {"notas": {"general.calle": "texto"}}).
@@ -79,6 +80,9 @@ class DirectivaSerializer(serializers.ModelSerializer):
 
     def get_progreso(self, obj):
         return calcular_progreso(obj.datos, obj.guardias.all())
+
+    def get_chalecos_spd(self, obj):
+        return chalecos_spd(obj.datos)
 
     def get_validacion(self, obj):
         return validar(obj.datos, obj.guardias.all())

@@ -264,6 +264,21 @@ def progreso_bloque(bloque, datos, guardias):
     return 0, 0
 
 
+# N° de serie de chaleco anticorte en el formato de la SPD: 7 dígitos, guion y 3 dígitos (ej. 2177645-242).
+SERIE_CHALECO_RE = re.compile(r"(?<![\d-])(\d{7})\s*[-‐‑–—]\s*(\d{3})(?![\d-])")
+
+
+def chalecos_spd(datos):
+    """Series de chalecos anticorte escritas en el punto 3 «Elementos defensivos y de protección»."""
+    texto = str(((datos or {}).get("servicio") or {}).get("elementos_defensivos") or "")
+    vistas = []
+    for numero, sufijo in SERIE_CHALECO_RE.findall(texto):
+        serie = f"{numero}-{sufijo}"
+        if serie not in vistas:
+            vistas.append(serie)
+    return vistas
+
+
 # Se completan solos desde la instalación: por sí solos no cuentan como avance.
 AUTOCOMPLETADOS = ("region", "comuna")
 
